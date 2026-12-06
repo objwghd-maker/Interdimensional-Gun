@@ -5,7 +5,6 @@ local UserInputService=game:GetService("UserInputService")
 local GuiService=game:GetService("GuiService")
 local ReplicatedStorage=game:GetService("ReplicatedStorage")
 local TeleportService=game:GetService("TeleportService")
-local HttpService=game:GetService("HttpService")
 
 local LP=Players.LocalPlayer
 local PGui=LP:WaitForChild("PlayerGui")
@@ -21,16 +20,23 @@ Folder.Name="PortalGunFolder"
 Folder:SetAttribute("OwnerUserId",LP.UserId)
 Folder.Parent=workspace
 
-local function SyncState(eventName,payload)
-	Folder:SetAttribute("LastEvent",eventName)
+local BridgeRemote=ReplicatedStorage:FindFirstChild("PortalGunBridge")
+if not BridgeRemote then
+	BridgeRemote=Instance.new("RemoteEvent")
+	BridgeRemote.Name="PortalGunBridge"
+	BridgeRemote.Parent=ReplicatedStorage
+end
+
+local function SyncPortalRemote(actionName,payload)
+	Folder:SetAttribute("LastEvent",actionName)
 	Folder:SetAttribute("LastStamp",os.clock())
-	for _,v in ipairs(ReplicatedStorage:GetDescendants()) do
-		if v:IsA("RemoteEvent") then
-			pcall(function()
-				v:FireServer(eventName,payload)
-			end)
+	pcall(function()
+		if RunService:IsClient() then
+			BridgeRemote:FireServer(actionName,payload)
+		else
+			BridgeRemote:FireAllClients(actionName,payload)
 		end
-	end
+	end)
 end
 
 local MapDirectory={
@@ -49,18 +55,18 @@ local MapDirectory={
 }
 
 local ColorList={
-	{Name="เขียว",Main=Color3.fromRGB(74,222,128),Core=Color3.fromRGB(22,163,74),Deep=Color3.fromRGB(10,72,32),Glow=Color3.fromRGB(220,255,230),Btn=Color3.fromRGB(30,41,59)},
-	{Name="ฟ้า",Main=Color3.fromRGB(56,189,248),Core=Color3.fromRGB(2,132,199),Deep=Color3.fromRGB(12,48,92),Glow=Color3.fromRGB(215,244,255),Btn=Color3.fromRGB(30,41,59)},
-	{Name="แดง",Main=Color3.fromRGB(244,63,94),Core=Color3.fromRGB(190,18,60),Deep=Color3.fromRGB(88,12,32),Glow=Color3.fromRGB(255,218,226),Btn=Color3.fromRGB(30,41,59)},
-	{Name="ทอง",Main=Color3.fromRGB(251,191,36),Core=Color3.fromRGB(217,119,6),Deep=Color3.fromRGB(96,52,8),Glow=Color3.fromRGB(255,245,205),Btn=Color3.fromRGB(30,41,59)},
-	{Name="ม่วง",Main=Color3.fromRGB(192,132,252),Core=Color3.fromRGB(126,34,206),Deep=Color3.fromRGB(56,16,96),Glow=Color3.fromRGB(242,226,255),Btn=Color3.fromRGB(30,41,59)},
-	{Name="ส้ม",Main=Color3.fromRGB(251,146,60),Core=Color3.fromRGB(234,88,12),Deep=Color3.fromRGB(110,42,8),Glow=Color3.fromRGB(255,237,213),Btn=Color3.fromRGB(30,41,59)},
-	{Name="ชมพู",Main=Color3.fromRGB(244,114,182),Core=Color3.fromRGB(219,39,119),Deep=Color3.fromRGB(104,18,58),Glow=Color3.fromRGB(252,231,243),Btn=Color3.fromRGB(30,41,59)},
-	{Name="เขียวมิ้นต์",Main=Color3.fromRGB(45,212,191),Core=Color3.fromRGB(13,148,136),Deep=Color3.fromRGB(10,68,64),Glow=Color3.fromRGB(204,251,241),Btn=Color3.fromRGB(30,41,59)},
-	{Name="น้ำเงินเข้ม",Main=Color3.fromRGB(96,165,250),Core=Color3.fromRGB(37,99,235),Deep=Color3.fromRGB(18,38,94),Glow=Color3.fromRGB(219,234,254),Btn=Color3.fromRGB(30,41,59)},
-	{Name="เขียวมะกอก",Main=Color3.fromRGB(163,230,53),Core=Color3.fromRGB(101,163,13),Deep=Color3.fromRGB(48,80,8),Glow=Color3.fromRGB(236,252,203),Btn=Color3.fromRGB(30,41,59)},
-	{Name="บานเย็น",Main=Color3.fromRGB(232,121,249),Core=Color3.fromRGB(192,38,211),Deep=Color3.fromRGB(88,16,102),Glow=Color3.fromRGB(250,232,255),Btn=Color3.fromRGB(30,41,59)},
-	{Name="เงิน",Main=Color3.fromRGB(203,213,225),Core=Color3.fromRGB(100,116,139),Deep=Color3.fromRGB(38,48,64),Glow=Color3.fromRGB(248,250,252),Btn=Color3.fromRGB(30,41,59)}
+	{Name="1",Main=Color3.fromRGB(74,222,128),Core=Color3.fromRGB(22,163,74),Deep=Color3.fromRGB(10,72,32),Glow=Color3.fromRGB(220,255,230),Btn=Color3.fromRGB(30,41,59)},
+	{Name="2",Main=Color3.fromRGB(56,189,248),Core=Color3.fromRGB(2,132,199),Deep=Color3.fromRGB(12,48,92),Glow=Color3.fromRGB(215,244,255),Btn=Color3.fromRGB(30,41,59)},
+	{Name="3",Main=Color3.fromRGB(244,63,94),Core=Color3.fromRGB(190,18,60),Deep=Color3.fromRGB(88,12,32),Glow=Color3.fromRGB(255,218,226),Btn=Color3.fromRGB(30,41,59)},
+	{Name="4",Main=Color3.fromRGB(251,191,36),Core=Color3.fromRGB(217,119,6),Deep=Color3.fromRGB(96,52,8),Glow=Color3.fromRGB(255,245,205),Btn=Color3.fromRGB(30,41,59)},
+	{Name="5",Main=Color3.fromRGB(192,132,252),Core=Color3.fromRGB(126,34,206),Deep=Color3.fromRGB(56,16,96),Glow=Color3.fromRGB(242,226,255),Btn=Color3.fromRGB(30,41,59)},
+	{Name="6",Main=Color3.fromRGB(251,146,60),Core=Color3.fromRGB(234,88,12),Deep=Color3.fromRGB(110,42,8),Glow=Color3.fromRGB(255,237,213),Btn=Color3.fromRGB(30,41,59)},
+	{Name="7",Main=Color3.fromRGB(244,114,182),Core=Color3.fromRGB(219,39,119),Deep=Color3.fromRGB(104,18,58),Glow=Color3.fromRGB(252,231,243),Btn=Color3.fromRGB(30,41,59)},
+	{Name="8",Main=Color3.fromRGB(45,212,191),Core=Color3.fromRGB(13,148,136),Deep=Color3.fromRGB(10,68,64),Glow=Color3.fromRGB(204,251,241),Btn=Color3.fromRGB(30,41,59)},
+	{Name="9",Main=Color3.fromRGB(96,165,250),Core=Color3.fromRGB(37,99,235),Deep=Color3.fromRGB(18,38,94),Glow=Color3.fromRGB(219,234,254),Btn=Color3.fromRGB(30,41,59)},
+	{Name="10",Main=Color3.fromRGB(163,230,53),Core=Color3.fromRGB(101,163,13),Deep=Color3.fromRGB(48,80,8),Glow=Color3.fromRGB(236,252,203),Btn=Color3.fromRGB(30,41,59)},
+	{Name="11",Main=Color3.fromRGB(232,121,249),Core=Color3.fromRGB(192,38,211),Deep=Color3.fromRGB(88,16,102),Glow=Color3.fromRGB(250,232,255),Btn=Color3.fromRGB(30,41,59)},
+	{Name="12",Main=Color3.fromRGB(203,213,225),Core=Color3.fromRGB(100,116,139),Deep=Color3.fromRGB(38,48,64),Glow=Color3.fromRGB(248,250,252),Btn=Color3.fromRGB(30,41,59)}
 }
 
 local ColorIdx=1
@@ -83,7 +89,11 @@ local GunGlowParts={}
 local InfinityLabels={}
 local BaseGunOffsets={}
 local HandAnimPlaying=false
+local ActiveEffects=0
+local MaxEffects=18
 local ThumbCache={}
+local EquippedTrack=nil
+local FireTrack=nil
 
 local function GetSafeTopOffset()
 	local topY=64
@@ -170,9 +180,9 @@ local function MakeInfinityFace(face,txt,txtSize)
 	table.insert(InfinityLabels,lbl)
 end
 
-MakeInfinityFace(Enum.NormalId.Left,"∞",52)
-MakeInfinityFace(Enum.NormalId.Right,"∞",52)
-MakeInfinityFace(Enum.NormalId.Back,"◎",44)
+MakeInfinityFace(Enum.NormalId.Left,"8",52)
+MakeInfinityFace(Enum.NormalId.Right,"8",52)
+MakeInfinityFace(Enum.NormalId.Back,"O",44)
 
 AddGunPart("TriggerGuard",Vector3.new(0.16,0.26,0.48),Color3.fromRGB(30,36,50),Enum.Material.SmoothPlastic,CFrame.new(0,-0.28,-0.02))
 AddGunPart("TriggerGlow",Vector3.new(0.12,0.20,0.09),c0.Main,Enum.Material.Neon,CFrame.new(0,-0.24,0.02)*CFrame.Angles(math.rad(15),0,0),nil,"Main")
@@ -198,7 +208,7 @@ local StatusBanner=Instance.new("TextLabel")
 StatusBanner.Name="StatusBanner"
 StatusBanner.AnchorPoint=Vector2.new(0.5,0)
 StatusBanner.Position=UDim2.new(0.5,0,0,GetSafeTopOffset())
-StatusBanner.Size=UDim2.new(0,350,0,36)
+StatusBanner.Size=UDim2.new(0.75,0,0,36)
 StatusBanner.BackgroundColor3=Color3.fromRGB(24,29,40)
 StatusBanner.BackgroundTransparency=0.08
 StatusBanner.Text=""
@@ -219,7 +229,7 @@ local function NotifyStatus(msg,col)
 	StatusBanner.TextColor3=Color3.fromRGB(248,250,252)
 	SBStroke.Color=col or Color3.fromRGB(148,163,184)
 	StatusBanner.Visible=true
-	task.delay(2.6,function()
+	task.delay(3.0,function()
 		if StatusBanner.Text==msg then
 			StatusBanner.Visible=false
 		end
@@ -295,10 +305,10 @@ local function MakeDockBtn(name,text,bg,textCol,strokeCol)
 	return b,st
 end
 
-local OpenMapBtn,SOpen=MakeDockBtn("OpenMapBtn","เปิดแผนที่",Color3.fromRGB(30,38,54),Color3.fromRGB(241,245,249),Color3.fromRGB(100,116,139))
-local DimPanelBtn,SDim=MakeDockBtn("DimPanelBtn","มิติและวาป",Color3.fromRGB(30,38,54),Color3.fromRGB(241,245,249),Color3.fromRGB(100,116,139))
-local ColorBtn,SCol=MakeDockBtn("ColorBtn","สีประตู: เขียว",Color3.fromRGB(30,38,54),Color3.fromRGB(241,245,249),Color3.fromRGB(100,116,139))
-local ClearBtn,SClear=MakeDockBtn("ClearBtn","ล้างประตู (0/2)",Color3.fromRGB(45,32,38),Color3.fromRGB(248,250,252),Color3.fromRGB(148,163,184))
+local OpenMapBtn,SOpen=MakeDockBtn("OpenMapBtn","Open Map",Color3.fromRGB(30,38,54),Color3.fromRGB(241,245,249),Color3.fromRGB(100,116,139))
+local DimPanelBtn,SDim=MakeDockBtn("DimPanelBtn","Rift & Warp",Color3.fromRGB(30,38,54),Color3.fromRGB(241,245,249),Color3.fromRGB(100,116,139))
+local ColorBtn,SCol=MakeDockBtn("ColorBtn","Color: 1",Color3.fromRGB(30,38,54),Color3.fromRGB(241,245,249),Color3.fromRGB(100,116,139))
+local ClearBtn,SClear=MakeDockBtn("ClearBtn","Clear (0/2)",Color3.fromRGB(45,32,38),Color3.fromRGB(248,250,252),Color3.fromRGB(148,163,184))
 
 local FireBtn=Instance.new("TextButton")
 FireBtn.Name="FireBtn"
@@ -306,7 +316,7 @@ FireBtn.AnchorPoint=Vector2.new(1,1)
 FireBtn.Size=UDim2.new(0,98,0,98)
 FireBtn.Position=UDim2.new(1,-168,1,-24)
 FireBtn.BackgroundColor3=Color3.fromRGB(30,41,59)
-FireBtn.Text="ยิงประตู"
+FireBtn.Text="FIRE"
 FireBtn.TextColor3=Color3.fromRGB(248,250,252)
 FireBtn.Font=Enum.Font.GothamBlack
 FireBtn.TextSize=14
@@ -332,7 +342,7 @@ local RiftTitle=Instance.new("TextLabel")
 RiftTitle.Size=UDim2.new(1,-60,0,34)
 RiftTitle.Position=UDim2.new(0,14,0,8)
 RiftTitle.BackgroundTransparency=1
-RiftTitle.Text="ตั้งค่าประตูข้ามมิติและวาป"
+RiftTitle.Text="Dimension & Warp"
 RiftTitle.TextColor3=Color3.fromRGB(248,250,252)
 RiftTitle.Font=Enum.Font.GothamBlack
 RiftTitle.TextXAlignment=Enum.TextXAlignment.Left
@@ -356,7 +366,7 @@ local PlaceBox=Instance.new("TextBox")
 PlaceBox.Size=UDim2.new(0.32,0,0,34)
 PlaceBox.Position=UDim2.new(0.03,0,0,48)
 PlaceBox.BackgroundColor3=Color3.fromRGB(30,38,56)
-PlaceBox.PlaceholderText="แมพ / PlaceId..."
+PlaceBox.PlaceholderText="PlaceId / Map"
 PlaceBox.Text=""
 PlaceBox.TextColor3=Color3.fromRGB(248,250,252)
 PlaceBox.PlaceholderColor3=Color3.fromRGB(148,163,184)
@@ -371,7 +381,7 @@ local LowPopBtn=Instance.new("TextButton")
 LowPopBtn.Size=UDim2.new(0.28,0,0,34)
 LowPopBtn.Position=UDim2.new(0.36,0,0,48)
 LowPopBtn.BackgroundColor3=Color3.fromRGB(15,118,110)
-LowPopBtn.Text="สุ่มห้องคนน้อย"
+LowPopBtn.Text="Low Server"
 LowPopBtn.TextColor3=Color3.fromRGB(248,250,252)
 LowPopBtn.Font=Enum.Font.GothamBold
 LowPopBtn.TextSize=11
@@ -383,7 +393,7 @@ local RandomWarpBtn=Instance.new("TextButton")
 RandomWarpBtn.Size=UDim2.new(0.31,0,0,34)
 RandomWarpBtn.Position=UDim2.new(0.66,0,0,48)
 RandomWarpBtn.BackgroundColor3=Color3.fromRGB(30,64,175)
-RandomWarpBtn.Text="สุ่มวาร์ปแมพ"
+RandomWarpBtn.Text="Random Warp"
 RandomWarpBtn.TextColor3=Color3.fromRGB(248,250,252)
 RandomWarpBtn.Font=Enum.Font.GothamBold
 RandomWarpBtn.TextSize=11
@@ -409,7 +419,7 @@ local TargetBox=Instance.new("TextBox")
 TargetBox.Size=UDim2.new(0.42,0,0,34)
 TargetBox.Position=UDim2.new(0.03,0,0,184)
 TargetBox.BackgroundColor3=Color3.fromRGB(30,38,56)
-TargetBox.PlaceholderText="ชื่อผู้เล่น..."
+TargetBox.PlaceholderText="Player Name..."
 TargetBox.Text=""
 TargetBox.TextColor3=Color3.fromRGB(248,250,252)
 TargetBox.PlaceholderColor3=Color3.fromRGB(148,163,184)
@@ -424,7 +434,7 @@ local TpPlayerBtn=Instance.new("TextButton")
 TpPlayerBtn.Size=UDim2.new(0.25,0,0,34)
 TpPlayerBtn.Position=UDim2.new(0.47,0,0,184)
 TpPlayerBtn.BackgroundColor3=Color3.fromRGB(22,101,52)
-TpPlayerBtn.Text="ล็อกประตู"
+TpPlayerBtn.Text="Lock Gate"
 TpPlayerBtn.TextColor3=Color3.fromRGB(248,250,252)
 TpPlayerBtn.Font=Enum.Font.GothamBold
 TpPlayerBtn.TextSize=11
@@ -436,7 +446,7 @@ local ClearNamesBtn=Instance.new("TextButton")
 ClearNamesBtn.Size=UDim2.new(0.23,0,0,34)
 ClearNamesBtn.Position=UDim2.new(0.74,0,0,184)
 ClearNamesBtn.BackgroundColor3=Color3.fromRGB(71,85,105)
-ClearNamesBtn.Text="เคลียร์ชื่อ"
+ClearNamesBtn.Text="Clear Name"
 ClearNamesBtn.TextColor3=Color3.fromRGB(248,250,252)
 ClearNamesBtn.Font=Enum.Font.GothamBold
 ClearNamesBtn.TextSize=11
@@ -457,250 +467,6 @@ Instance.new("UICorner",PlayerList).CornerRadius=UDim.new(0,8)
 local ListLayout=Instance.new("UIListLayout")
 ListLayout.Padding=UDim.new(0,5)
 ListLayout.Parent=PlayerList
-
-local function GetHeadThumb(userId)
-	if ThumbCache[userId] then return ThumbCache[userId] end
-	local ok,url=pcall(function()
-		return Players:GetUserThumbnailAsync(userId,Enum.ThumbnailType.HeadShot,Enum.ThumbnailSize.Size100x100)
-	end)
-	if ok and url then
-		ThumbCache[userId]=url
-		return url
-	end
-	return ""
-end
-
-local function ResolveTargetPlaceId()
-	local directId=tonumber(PlaceBox.Text)
-	if directId then return directId end
-	if SelectedPlaceId then return SelectedPlaceId end
-	local q=string.lower(PlaceBox.Text)
-	if q~="" then
-		for _,item in ipairs(MapDirectory) do
-			if string.find(string.lower(item.Name),q,1,true) then
-				return item.Id
-			end
-		end
-	end
-	return nil
-end
-
-local function PickLowPopulationServer(placeId)
-	local bestId=nil
-	local bestPlaying=math.huge
-	local candidates={}
-	local url="https://games.roblox.com/v1/games/"..tostring(placeId).."/servers/Public?sortOrder=Asc&limit=100"
-	local ok,raw=pcall(function()
-		return game:HttpGet(url)
-	end)
-	if not ok or not raw then return nil,nil end
-	local okDecode,data=pcall(function()
-		return HttpService:JSONDecode(raw)
-	end)
-	if not okDecode or not data or type(data.data)~="table" then return nil,nil end
-	for _,srv in ipairs(data.data) do
-		if type(srv)=="table" and type(srv.id)=="string" and type(srv.playing)=="number" and type(srv.maxPlayers)=="number" then
-			if srv.playing<srv.maxPlayers and srv.id~=game.JobId then
-				if srv.playing<bestPlaying then
-					bestPlaying=srv.playing
-					candidates={srv.id}
-				elseif srv.playing==bestPlaying then
-					table.insert(candidates,srv.id)
-				end
-			end
-		end
-	end
-	if #candidates>0 then
-		bestId=candidates[math.random(1,#candidates)]
-		return bestId,bestPlaying
-	end
-	return nil,nil
-end
-
-local function PickRandomMapEntry()
-	local pool={}
-	for _,item in ipairs(MapDirectory) do
-		if item.Id~=game.PlaceId then
-			table.insert(pool,item)
-		end
-	end
-	if #pool==0 then pool=MapDirectory end
-	return pool[math.random(1,#pool)]
-end
-
-local function WarpToRandomMapNow()
-	local chosen=PickRandomMapEntry()
-	SelectedPlaceId=chosen.Id
-	PlaceBox.Text=chosen.Name
-	NotifyStatus("สุ่มได้แมพ "..chosen.Name.." กำลังเทเลพอร์ต...",Color3.fromRGB(148,163,184))
-	pcall(function()
-		TeleportService:Teleport(chosen.Id,LP)
-	end)
-end
-
-local function WarpLowPopNow()
-	local targetPlace=ResolveTargetPlaceId() or game.PlaceId
-	NotifyStatus("กำลังสุ่มหาห้องคนน้อย...",Color3.fromRGB(148,163,184))
-	local serverId,playing=PickLowPopulationServer(targetPlace)
-	if serverId then
-		NotifyStatus("เจอห้องคนน้อย ("..tostring(playing).." คน) กำลังย้าย...",Color3.fromRGB(148,163,184))
-		pcall(function()
-			TeleportService:TeleportToPlaceInstance(targetPlace,serverId,LP)
-		end)
-		return
-	end
-	pcall(function()
-		TeleportService:Teleport(targetPlace,LP)
-	end)
-end
-
-local function RefreshMapButtons()
-	for _,ch in ipairs(MapList:GetChildren()) do
-		if ch:IsA("TextButton") then ch:Destroy() end
-	end
-	local q=string.lower(PlaceBox.Text)
-	local totalH=0
-	for _,item in ipairs(MapDirectory) do
-		local match=(q=="") or string.find(string.lower(item.Name),q,1,true) or string.find(tostring(item.Id),q,1,true)
-		if match then
-			local btn=Instance.new("TextButton")
-			btn.Size=UDim2.new(1,-8,0,28)
-			btn.BackgroundColor3=(SelectedPlaceId==item.Id) and Color3.fromRGB(30,64,175) or Color3.fromRGB(34,42,60)
-			btn.Text=item.Name.." ["..tostring(item.Id).."]"
-			btn.TextColor3=Color3.fromRGB(248,250,252)
-			btn.Font=Enum.Font.GothamBold
-			btn.TextSize=11
-			btn.ZIndex=47
-			btn.Parent=MapList
-			Instance.new("UICorner",btn).CornerRadius=UDim.new(0,6)
-			totalH+=32
-			btn.MouseButton1Click:Connect(function()
-				SelectedPlaceId=item.Id
-				PlaceBox.Text=item.Name
-				RefreshMapButtons()
-			end)
-		end
-	end
-	MapList.CanvasSize=UDim2.new(0,0,0,math.max(totalH,28))
-end
-
-PlaceBox:GetPropertyChangedSignal("Text"):Connect(function()
-	local num=tonumber(PlaceBox.Text)
-	if num then SelectedPlaceId=num end
-	RefreshMapButtons()
-end)
-
-local function IsPlayerInCurrentMap(nameQuery)
-	if not nameQuery or nameQuery=="" then return nil end
-	local q=string.lower(nameQuery)
-	for _,plr in ipairs(Players:GetPlayers()) do
-		if plr~=LP then
-			local nMatch=(string.lower(plr.Name)==q) or string.find(string.lower(plr.Name),q,1,true)
-			local dMatch=(string.lower(plr.DisplayName)==q) or string.find(string.lower(plr.DisplayName),q,1,true)
-			if nMatch or dMatch then
-				if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-					return plr
-				end
-			end
-		end
-	end
-	return nil
-end
-
-local function SetPortalOpenState(entry,isOpen)
-	if not entry or not entry.Model or not entry.Model.Parent then return end
-	local surf=entry.Model:FindFirstChild("PortalSurface")
-	local trig=entry.Model:FindFirstChild("PortalTrigger")
-	if surf then
-		local em=surf:FindFirstChildOfClass("ParticleEmitter")
-		if em then em.Enabled=isOpen end
-		local sg=surf:FindFirstChildOfClass("SurfaceGui")
-		if sg then
-			sg.Enabled=isOpen
-			for _,ch in ipairs(sg:GetDescendants()) do
-				if ch:IsA("Frame") then
-					ch.Visible=isOpen
-				end
-			end
-		end
-	end
-	if trig and trig:IsA("BasePart") then trig:SetAttribute("GateReady",isOpen) end
-end
-
-local function RefreshPlayerButtons()
-	for _,ch in ipairs(PlayerList:GetChildren()) do
-		if ch:IsA("TextButton") then ch:Destroy() end
-	end
-	local q=string.lower(TargetBox.Text)
-	local totalH=0
-	for _,plr in ipairs(Players:GetPlayers()) do
-		if plr~=LP then
-			local match=(q=="") or string.find(string.lower(plr.Name),q,1,true) or string.find(string.lower(plr.DisplayName),q,1,true)
-			if match then
-				local btn=Instance.new("TextButton")
-				btn.Size=UDim2.new(1,-8,0,34)
-				btn.BackgroundColor3=(SelectedTargetPlayer==plr) and Color3.fromRGB(22,101,52) or Color3.fromRGB(34,42,60)
-				btn.Text="      "..plr.DisplayName.." (@"..plr.Name..")"
-				btn.TextXAlignment=Enum.TextXAlignment.Left
-				btn.TextColor3=Color3.fromRGB(248,250,252)
-				btn.Font=Enum.Font.GothamBold
-				btn.TextSize=11
-				btn.ZIndex=47
-				btn.Parent=PlayerList
-				Instance.new("UICorner",btn).CornerRadius=UDim.new(0,6)
-
-				local headImg=Instance.new("ImageLabel")
-				headImg.Size=UDim2.new(0,28,0,28)
-				headImg.Position=UDim2.new(0,4,0.5,-14)
-				headImg.BackgroundColor3=Color3.fromRGB(20,25,36)
-				headImg.Image=GetHeadThumb(plr.UserId)
-				headImg.ZIndex=48
-				headImg.Parent=btn
-				Instance.new("UICorner",headImg).CornerRadius=UDim.new(1,0)
-
-				totalH+=39
-				btn.MouseButton1Click:Connect(function()
-					SelectedTargetPlayer=plr
-					TargetBox.Text=plr.Name
-					WatchedUsername=plr.Name
-					RefreshPlayerButtons()
-				end)
-			end
-		end
-	end
-	PlayerList.CanvasSize=UDim2.new(0,0,0,math.max(totalH,34))
-end
-
-TargetBox:GetPropertyChangedSignal("Text"):Connect(function()
-	WatchedUsername=TargetBox.Text
-	RefreshPlayerButtons()
-end)
-
-ClearNamesBtn.MouseButton1Click:Connect(function()
-	SelectedTargetPlayer=nil
-	WatchedUsername=""
-	TargetBox.Text=""
-	TargetRiftEnabled=false
-	RefreshPlayerButtons()
-end)
-
-Players.PlayerAdded:Connect(RefreshPlayerButtons)
-Players.PlayerRemoving:Connect(function(plr)
-	if SelectedTargetPlayer==plr then SelectedTargetPlayer=nil end
-	RefreshPlayerButtons()
-end)
-
-DimPanelBtn.MouseButton1Click:Connect(function()
-	RiftFrame.Visible=not RiftFrame.Visible
-	if RiftFrame.Visible then
-		RefreshMapButtons()
-		RefreshPlayerButtons()
-	end
-end)
-
-RiftCloseBtn.MouseButton1Click:Connect(function()
-	RiftFrame.Visible=false
-end)
 
 local MapBackdrop=Instance.new("TextButton")
 MapBackdrop.Name="MapBackdrop"
@@ -792,7 +558,7 @@ MapHint.Position=UDim2.new(0.5,0,0,8)
 MapHint.Size=UDim2.new(0,290,0,26)
 MapHint.BackgroundColor3=Color3.fromRGB(20,25,36)
 MapHint.BackgroundTransparency=0.15
-MapHint.Text="ลาก 1 นิ้ว | ซูม 2 นิ้ว | แตะปักหมุด"
+MapHint.Text="Drag 1 | Pinch 2 | Tap Pin"
 MapHint.TextColor3=Color3.fromRGB(241,245,249)
 MapHint.Font=Enum.Font.GothamBold
 MapHint.TextSize=11
@@ -805,7 +571,7 @@ ConfirmBtn.AnchorPoint=Vector2.new(0.5,1)
 ConfirmBtn.Size=UDim2.new(0,190,0,40)
 ConfirmBtn.Position=UDim2.new(0.5,0,1,-12)
 ConfirmBtn.BackgroundColor3=Color3.fromRGB(22,101,52)
-ConfirmBtn.Text="ยืนยันจุดหมาย"
+ConfirmBtn.Text="Confirm Pin"
 ConfirmBtn.TextColor3=Color3.fromRGB(248,250,252)
 ConfirmBtn.Font=Enum.Font.GothamBold
 ConfirmBtn.TextSize=14
@@ -844,9 +610,307 @@ local ZoomIn=MakeMapCtl("+",10,Color3.fromRGB(248,250,252))
 local ZoomOut=MakeMapCtl("-",56,Color3.fromRGB(248,250,252))
 local CenterBtn=MakeMapCtl("O",102,Color3.fromRGB(226,232,240))
 
+local function RestoreCharacterAfterWarp(char,shrinkSnapshot,oldAutoRotate)
+	if char then
+		for _,item in ipairs(shrinkSnapshot or {}) do
+			if item.Part and item.Part.Parent then
+				pcall(function() item.Part.Size=item.Size end)
+			end
+		end
+		local hrp=char:FindFirstChild("HumanoidRootPart")
+		if hrp then hrp.Anchored=false end
+		local hum=char:FindFirstChildOfClass("Humanoid")
+		if hum and oldAutoRotate~=nil then hum.AutoRotate=oldAutoRotate end
+	end
+	IsWarping=false
+	RandomMapMode=false
+end
+
+local function DirectTeleportPlace(placeId)
+	if not placeId then
+		NotifyStatus("Select valid PlaceId first",Color3.fromRGB(248,113,113))
+		RandomMapMode=false
+		return false
+	end
+	local ok,err=pcall(function()
+		TeleportService:Teleport(placeId,LP)
+	end)
+	if not ok then
+		RandomMapMode=false
+		IsWarping=false
+		NotifyStatus("Teleport failed: "..tostring(err),Color3.fromRGB(248,113,113))
+		return false
+	end
+	return true
+end
+
+local function ResolveTargetPlaceId()
+	local directId=tonumber(PlaceBox.Text)
+	if directId then
+		SelectedPlaceId=directId
+		return directId
+	end
+	local q=string.lower(PlaceBox.Text)
+	if q~="" then
+		for _,item in ipairs(MapDirectory) do
+			if string.find(string.lower(item.Name),q,1,true) then
+				SelectedPlaceId=item.Id
+				return item.Id
+			end
+		end
+	end
+	return SelectedPlaceId
+end
+
+local function PickRandomMapEntry()
+	local pool={}
+	for _,item in ipairs(MapDirectory) do
+		if item.Id~=game.PlaceId then
+			table.insert(pool,item)
+		end
+	end
+	if #pool==0 then pool=MapDirectory end
+	if #pool==0 then return nil end
+	return pool[math.random(1,#pool)]
+end
+
+local function WarpToRandomMapNow()
+	local chosen=PickRandomMapEntry()
+	if not chosen then
+		RandomMapMode=false
+		NotifyStatus("No map in list",Color3.fromRGB(248,113,113))
+		return
+	end
+	SelectedPlaceId=chosen.Id
+	PlaceBox.Text=chosen.Name
+	NotifyStatus("Random map: "..chosen.Name.." ("..tostring(chosen.Id)..")",Color3.fromRGB(148,163,184))
+	DirectTeleportPlace(chosen.Id)
+end
+
+local function WarpLowPopNow()
+	local targetPlace=ResolveTargetPlaceId() or game.PlaceId
+	NotifyStatus("Warping to low-pop instance...",Color3.fromRGB(148,163,184))
+	local ok,err=pcall(function()
+		TeleportService:Teleport(targetPlace,LP)
+	end)
+	if not ok then
+		NotifyStatus("Low-pop warp failed: "..tostring(err),Color3.fromRGB(248,113,113))
+	end
+end
+
+local function RefreshMapButtons()
+	for _,ch in ipairs(MapList:GetChildren()) do
+		if ch:IsA("TextButton") then ch:Destroy() end
+	end
+	local q=string.lower(PlaceBox.Text)
+	local totalH=0
+	for _,item in ipairs(MapDirectory) do
+		local match=(q=="") or string.find(string.lower(item.Name),q,1,true) or string.find(tostring(item.Id),q,1,true)
+		if match then
+			local btn=Instance.new("TextButton")
+			btn.Size=UDim2.new(1,-8,0,28)
+			btn.BackgroundColor3=(SelectedPlaceId==item.Id) and Color3.fromRGB(30,64,175) or Color3.fromRGB(34,42,60)
+			btn.Text=item.Name.." ["..tostring(item.Id).."]"
+			btn.TextColor3=Color3.fromRGB(248,250,252)
+			btn.Font=Enum.Font.GothamBold
+			btn.TextSize=11
+			btn.ZIndex=47
+			btn.Parent=MapList
+			Instance.new("UICorner",btn).CornerRadius=UDim.new(0,6)
+			totalH+=32
+			btn.MouseButton1Click:Connect(function()
+				SelectedPlaceId=item.Id
+				PlaceBox.Text=item.Name
+				RefreshMapButtons()
+				NotifyStatus("Selected: "..item.Name,Color3.fromRGB(74,222,128))
+				DirectTeleportPlace(item.Id)
+			end)
+		end
+	end
+	MapList.CanvasSize=UDim2.new(0,0,0,math.max(totalH,28))
+end
+
+PlaceBox:GetPropertyChangedSignal("Text"):Connect(function()
+	local num=tonumber(PlaceBox.Text)
+	if num then
+		SelectedPlaceId=num
+	else
+		local q=string.lower(PlaceBox.Text)
+		local found=nil
+		for _,item in ipairs(MapDirectory) do
+			if string.lower(item.Name)==q then
+				found=item.Id
+				break
+			end
+		end
+		SelectedPlaceId=found
+	end
+	RefreshMapButtons()
+end)
+
+local function IsPlayerInCurrentMap(nameQuery)
+	if not nameQuery or nameQuery=="" then return nil end
+	local q=string.lower(nameQuery)
+	local exactMatches={}
+	local partialMatches={}
+	for _,plr in ipairs(Players:GetPlayers()) do
+		if plr~=LP and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+			local nLow=string.lower(plr.Name)
+			local dLow=string.lower(plr.DisplayName)
+			if nLow==q or dLow==q then
+				table.insert(exactMatches,plr)
+			elseif string.find(nLow,q,1,true) or string.find(dLow,q,1,true) then
+				table.insert(partialMatches,plr)
+			end
+		end
+	end
+	if #exactMatches>=1 then return exactMatches[1] end
+	if #partialMatches==1 then return partialMatches[1] end
+	return nil
+end
+
+local function SetPortalOpenState(entry,isOpen)
+	if not entry or not entry.Model or not entry.Model.Parent then return end
+	local surf=entry.Model:FindFirstChild("PortalSurface")
+	local trig=entry.Model:FindFirstChild("PortalTrigger")
+	if surf then
+		local em=surf:FindFirstChildOfClass("ParticleEmitter")
+		if em then em.Enabled=isOpen end
+		local sg=surf:FindFirstChildOfClass("SurfaceGui")
+		if sg then
+			sg.Enabled=isOpen
+			for _,ch in ipairs(sg:GetDescendants()) do
+				if ch:IsA("Frame") then
+					ch.Visible=isOpen
+				end
+			end
+		end
+	end
+	if trig and trig:IsA("BasePart") then
+		trig:SetAttribute("GateReady",isOpen)
+		trig.CanTouch=isOpen
+	end
+end
+
+local function GetHeadThumb(userId)
+	if ThumbCache[userId] then return ThumbCache[userId] end
+	local ok,url=pcall(function()
+		return Players:GetUserThumbnailAsync(userId,Enum.ThumbnailType.HeadShot,Enum.ThumbnailSize.Size100x100)
+	end)
+	if ok and url then
+		ThumbCache[userId]=url
+		return url
+	end
+	return ""
+end
+
+local function RefreshPlayerButtons()
+	for _,ch in ipairs(PlayerList:GetChildren()) do
+		if ch:IsA("TextButton") then ch:Destroy() end
+	end
+	local q=string.lower(TargetBox.Text)
+	local totalH=0
+	for _,plr in ipairs(Players:GetPlayers()) do
+		if plr~=LP then
+			local match=(q=="") or string.find(string.lower(plr.Name),q,1,true) or string.find(string.lower(plr.DisplayName),q,1,true)
+			if match then
+				local btn=Instance.new("TextButton")
+				btn.Size=UDim2.new(1,-8,0,34)
+				btn.BackgroundColor3=(SelectedTargetPlayer==plr) and Color3.fromRGB(22,101,52) or Color3.fromRGB(34,42,60)
+				btn.Text="      "..plr.DisplayName.." (@"..plr.Name..")"
+				btn.TextXAlignment=Enum.TextXAlignment.Left
+				btn.TextColor3=Color3.fromRGB(248,250,252)
+				btn.Font=Enum.Font.GothamBold
+				btn.TextSize=11
+				btn.ZIndex=47
+				btn.Parent=PlayerList
+				Instance.new("UICorner",btn).CornerRadius=UDim.new(0,6)
+
+				local headImg=Instance.new("ImageLabel")
+				headImg.Size=UDim2.new(0,28,0,28)
+				headImg.Position=UDim2.new(0,4,0.5,-14)
+				headImg.BackgroundColor3=Color3.fromRGB(20,25,36)
+				headImg.Image=GetHeadThumb(plr.UserId)
+				headImg.ZIndex=48
+				headImg.Parent=btn
+				Instance.new("UICorner",headImg).CornerRadius=UDim.new(1,0)
+
+				totalH+=39
+				btn.MouseButton1Click:Connect(function()
+					SelectedTargetPlayer=plr
+					TargetBox.Text=plr.Name
+					WatchedUsername=plr.Name
+					RefreshPlayerButtons()
+				end)
+			end
+		end
+	end
+	PlayerList.CanvasSize=UDim2.new(0,0,0,math.max(totalH,34))
+end
+
+TargetBox:GetPropertyChangedSignal("Text"):Connect(function()
+	WatchedUsername=TargetBox.Text
+	RefreshPlayerButtons()
+end)
+
+local function ClosePortalAnimated(idx)
+	local p=Portals[idx]
+	Portals[idx]=nil
+	Folder:SetAttribute("Portal"..tostring(idx).."Pos",nil)
+	if not p or not p.Model or not p.Model.Parent then return end
+	local model=p.Model
+	local surf=model:FindFirstChild("PortalSurface")
+	local trig=model:FindFirstChild("PortalTrigger")
+	if trig then trig:Destroy() end
+	local sg=surf and surf:FindFirstChildOfClass("SurfaceGui")
+	local em=surf and surf:FindFirstChildOfClass("ParticleEmitter")
+	if em then em.Enabled=false end
+	if sg then
+		TweenService:Create(sg,TweenInfo.new(0.28,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{CanvasSize=Vector2.new(8,8)}):Play()
+	end
+	if surf then
+		TweenService:Create(surf,TweenInfo.new(0.28,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{Size=Vector3.new(0.1,0.1,0.04)}):Play()
+	end
+	task.delay(0.30,function()
+		if model and model.Parent then model:Destroy() end
+	end)
+end
+
+ClearNamesBtn.MouseButton1Click:Connect(function()
+	SelectedTargetPlayer=nil
+	WatchedUsername=""
+	TargetBox.Text=""
+	TargetRiftEnabled=false
+	ClosePortalAnimated(2)
+	RefreshPlayerButtons()
+end)
+
+Players.PlayerAdded:Connect(RefreshPlayerButtons)
+Players.PlayerRemoving:Connect(function(plr)
+	if SelectedTargetPlayer==plr then
+		SelectedTargetPlayer=nil
+		TargetRiftEnabled=false
+		ClosePortalAnimated(2)
+	end
+	RefreshPlayerButtons()
+end)
+
+DimPanelBtn.MouseButton1Click:Connect(function()
+	MapBackdrop.Visible=false
+	RiftFrame.Visible=not RiftFrame.Visible
+	if RiftFrame.Visible then
+		RefreshMapButtons()
+		RefreshPlayerButtons()
+	end
+end)
+
+RiftCloseBtn.MouseButton1Click:Connect(function()
+	RiftFrame.Visible=false
+end)
+
 local function UpdateClearLabel()
 	local cnt=(Portals[1] and Portals[1].Model and Portals[1].Model.Parent and 1 or 0)+(Portals[2] and Portals[2].Model and Portals[2].Model.Parent and 1 or 0)
-	ClearBtn.Text="ล้างประตู ("..tostring(cnt).."/2)"
+	ClearBtn.Text="Clear ("..tostring(cnt).."/2)"
 end
 
 local function RecolorPortalEntry(entry,c)
@@ -877,41 +941,18 @@ local function ApplyTheme()
 	TLeft.BackgroundColor3=c.Main
 	TRight.BackgroundColor3=c.Main
 	FireBtn.BackgroundColor3=c.Btn
-	ColorBtn.Text="สีประตู: "..c.Name
-	RecolorPortalEntry(Portals[1],c)
-	RecolorPortalEntry(Portals[2],c)
+	ColorBtn.Text="Color: "..c.Name
+	for _,pEntry in pairs(Portals) do
+		RecolorPortalEntry(pEntry,c)
+	end
 	Folder:SetAttribute("ActiveColor",c.Name)
-	SyncState("ColorChanged",{Color=c.Name})
+	SyncPortalRemote("ColorChanged",{Color=c.Name})
 end
 
 ColorBtn.MouseButton1Click:Connect(function()
 	ColorIdx=(ColorIdx%#ColorList)+1
 	ApplyTheme()
 end)
-
-local function ClosePortalAnimated(idx)
-	local p=Portals[idx]
-	Portals[idx]=nil
-	Folder:SetAttribute("Portal"..tostring(idx).."Pos",nil)
-	UpdateClearLabel()
-	if not p or not p.Model or not p.Model.Parent then return end
-	local model=p.Model
-	local surf=model:FindFirstChild("PortalSurface")
-	local trig=model:FindFirstChild("PortalTrigger")
-	if trig then trig:Destroy() end
-	local sg=surf and surf:FindFirstChildOfClass("SurfaceGui")
-	local em=surf and surf:FindFirstChildOfClass("ParticleEmitter")
-	if em then em.Enabled=false end
-	if sg then
-		TweenService:Create(sg,TweenInfo.new(0.28,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{CanvasSize=Vector2.new(8,8)}):Play()
-	end
-	if surf then
-		TweenService:Create(surf,TweenInfo.new(0.28,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{Size=Vector3.new(0.1,0.1,0.04)}):Play()
-	end
-	task.delay(0.30,function()
-		if model and model.Parent then model:Destroy() end
-	end)
-end
 
 ClearBtn.MouseButton1Click:Connect(function()
 	ClosePortalAnimated(1)
@@ -920,8 +961,11 @@ ClearBtn.MouseButton1Click:Connect(function()
 	RandomMapMode=false
 	NextSlot=1
 	PendingMapTarget=nil
+	TempWorldPin=nil
 	ActiveMapPin=nil
-	SyncState("ClearedAll",{})
+	PinIcon.Visible=false
+	UpdateClearLabel()
+	SyncPortalRemote("ClearedAll",{})
 end)
 
 local function ScanMap()
@@ -929,14 +973,14 @@ local function ScanMap()
 	MapParts={}
 	local candidates={}
 	for _,obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("BasePart") and not obj:IsA("Terrain") and obj.Transparency<0.85 and obj.Size.X>=2 and obj.Size.Z>=2 then
+		if obj:IsA("BasePart") and not obj:IsA("Terrain") and obj.Transparency<0.85 and obj.Size.X>=3 and obj.Size.Z>=3 then
 			if not (LP.Character and obj:IsDescendantOf(LP.Character)) and not obj:IsDescendantOf(Folder) then
 				table.insert(candidates,{Part=obj,Area=obj.Size.X*obj.Size.Z})
 			end
 		end
 	end
 	table.sort(candidates,function(a,b) return a.Area>b.Area end)
-	local maxCount=math.min(#candidates,450)
+	local maxCount=math.min(#candidates,250)
 	for i=1,maxCount do
 		local obj=candidates[i].Part
 		local area=candidates[i].Area
@@ -969,16 +1013,15 @@ local function WorldToMap(wPos)
 end
 
 local function RaycastGroundAt(wx,wz)
-	local rayOrigin=Vector3.new(wx,1800,wz)
+	local rayOrigin=Vector3.new(wx,5000,wz)
 	local rayParams=RaycastParams.new()
 	rayParams.FilterType=Enum.RaycastFilterType.Exclude
 	local ignoreList={Folder}
 	if LP.Character then table.insert(ignoreList,LP.Character) end
 	rayParams.FilterDescendantsInstances=ignoreList
-	local res=workspace:Raycast(rayOrigin,Vector3.new(0,-3600,0),rayParams)
+	local res=workspace:Raycast(rayOrigin,Vector3.new(0,-10000,0),rayParams)
 	if res then return res.Position,res.Normal end
-	local fallbackY=LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") and LP.Character.HumanoidRootPart.Position.Y or 10
-	return Vector3.new(wx,fallbackY,wz),Vector3.new(0,1,0)
+	return Vector3.new(wx,0,wz),Vector3.new(0,1,0)
 end
 
 local function MapToWorld(screenPos)
@@ -1026,13 +1069,22 @@ local function CenterMapOnPlayer()
 end
 
 OpenMapBtn.MouseButton1Click:Connect(function()
+	RiftFrame.Visible=false
+	TempWorldPin=nil
+	PendingMapTarget=nil
 	MapBackdrop.Visible=true
 	CenterMapOnPlayer()
 	ScanMap()
 	UpdateMapUI()
 end)
 
-CloseBtn.MouseButton1Click:Connect(function() MapBackdrop.Visible=false end)
+CloseBtn.MouseButton1Click:Connect(function()
+	TempWorldPin=nil
+	PendingMapTarget=nil
+	MapBackdrop.Visible=false
+	UpdateMapUI()
+end)
+
 ZoomIn.MouseButton1Click:Connect(function() ZoomAroundPoint(MapScale*1.4,MapFrame.AbsolutePosition+MapFrame.AbsoluteSize*0.5) end)
 ZoomOut.MouseButton1Click:Connect(function() ZoomAroundPoint(MapScale/1.4,MapFrame.AbsolutePosition+MapFrame.AbsoluteSize*0.5) end)
 CenterBtn.MouseButton1Click:Connect(CenterMapOnPlayer)
@@ -1170,8 +1222,14 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 ConfirmBtn.MouseButton1Click:Connect(function()
-	if PendingMapTarget then ActiveMapPin=PendingMapTarget.Pos end
+	if not PendingMapTarget or not TempWorldPin then
+		NotifyStatus("Tap map to place pin first",Color3.fromRGB(248,113,113))
+		return
+	end
+	ActiveMapPin={Pos=PendingMapTarget.Pos,Normal=PendingMapTarget.Normal}
+	TempWorldPin=nil
 	MapBackdrop.Visible=false
+	NotifyStatus("Pin confirmed",Color3.fromRGB(74,222,128))
 end)
 
 local function BuildSurfaceBasis(normal)
@@ -1205,6 +1263,8 @@ local function ComputeExitLaunch(partner)
 end
 
 local function SpawnPortalEntryBurst(pos,col)
+	if ActiveEffects>=MaxEffects then return end
+	ActiveEffects+=1
 	local burst=Instance.new("ParticleEmitter")
 	local anchor=Instance.new("Part")
 	anchor.Size=Vector3.new(0.2,0.2,0.2)
@@ -1222,17 +1282,18 @@ local function SpawnPortalEntryBurst(pos,col)
 	burst.Speed=NumberRange.new(12,26)
 	burst.SpreadAngle=Vector2.new(180,180)
 	burst.Parent=anchor
-	burst:Emit(24)
+	burst:Emit(20)
 
 	task.delay(0.7,function()
 		if anchor and anchor.Parent then anchor:Destroy() end
+		ActiveEffects=math.max(0,ActiveEffects-1)
 	end)
 end
 
 local function JumpIntoPortal(entryPortal,partnerPortal)
 	if IsWarping then return end
 	if TargetRiftEnabled and not IsPlayerInCurrentMap(WatchedUsername) then
-		NotifyStatus("เลือกเป้าหมายก่อน หรือรอผู้เล่นอยู่ในแมพ",Color3.fromRGB(226,232,240))
+		NotifyStatus("Target not in current server",Color3.fromRGB(248,113,113))
 		return
 	end
 
@@ -1243,14 +1304,13 @@ local function JumpIntoPortal(entryPortal,partnerPortal)
 
 	IsWarping=true
 	PortalCooldowns[entryPortal]=os.clock()+1.6
-	PortalCooldowns[partnerPortal]=os.clock()+1.6
+	if partnerPortal then PortalCooldowns[partnerPortal]=os.clock()+1.6 end
 
 	local c=ColorList[ColorIdx]
 	SpawnPortalEntryBurst(entryPortal.Pos,c)
 
 	local oldAutoRotate=hum.AutoRotate
 	hum.AutoRotate=false
-	hum:ChangeState(Enum.HumanoidStateType.Jumping)
 	hrp.Anchored=true
 
 	local startPos=hrp.Position
@@ -1266,9 +1326,9 @@ local function JumpIntoPortal(entryPortal,partnerPortal)
 
 	local shrinkParts={}
 	for _,d in ipairs(char:GetDescendants()) do
-		if d:IsA("BasePart") then
+		if d:IsA("BasePart") and not d:IsDescendantOf(Tool) then
 			table.insert(shrinkParts,{Part=d,Size=d.Size})
-			TweenService:Create(d,TweenInfo.new(0.24,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{Size=d.Size*0.08}):Play()
+			TweenService:Create(d,TweenInfo.new(0.24,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{Size=d.Size*0.25}):Play()
 		end
 	end
 
@@ -1276,42 +1336,30 @@ local function JumpIntoPortal(entryPortal,partnerPortal)
 	while os.clock()-t0<0.26 do
 		local a=math.clamp((os.clock()-t0)/0.26,0,1)
 		local pos=startPos:Lerp(targetPos,a)+(diveArc*math.sin(a*math.pi))
-		hrp.CFrame=CFrame.new(pos)*targetYawCF.Rotation*CFrame.Angles(math.rad(-38*a),math.rad(160*a),0)
+		hrp.CFrame=CFrame.new(pos)*targetYawCF.Rotation*CFrame.Angles(math.rad(-24*a),math.rad(120*a),0)
 		RunService.RenderStepped:Wait()
 	end
 
 	if RandomMapMode then
-		task.wait(0.35)
+		task.wait(0.25)
+		RestoreCharacterAfterWarp(char,shrinkParts,oldAutoRotate)
 		WarpToRandomMapNow()
 		return
 	end
 
-	local exitCF,launchVel=ComputeExitLaunch(partnerPortal)
-	hrp.CFrame=exitCF
-	SpawnPortalEntryBurst(exitCF.Position,c)
-
-	for _,item in ipairs(shrinkParts) do
-		if item.Part and item.Part.Parent then
-			TweenService:Create(item.Part,TweenInfo.new(0.20,Enum.EasingStyle.Back,Enum.EasingDirection.Out),{Size=item.Size}):Play()
-		end
+	if partnerPortal and partnerPortal.Pos then
+		local exitCF,launchVel=ComputeExitLaunch(partnerPortal)
+		hrp.CFrame=exitCF
+		SpawnPortalEntryBurst(exitCF.Position,c)
+		SyncPortalRemote("Warped",{Dest=exitCF.Position})
+		task.wait(0.05)
+		hrp.AssemblyLinearVelocity=launchVel
 	end
 
-	hrp.Anchored=false
-	hrp.AssemblyLinearVelocity=launchVel
-	hum:ChangeState(Enum.HumanoidStateType.Jumping)
-	hum.AutoRotate=oldAutoRotate
-	SyncState("Warped",{Dest=exitCF.Position})
-
-	task.spawn(function()
-		local exitStart=os.clock()
-		while os.clock()-exitStart<2.2 do
-			if not hrp or not hrp.Parent then break end
-			if (hrp.Position-partnerPortal.Pos).Magnitude>7.5 and (os.clock()-exitStart)>0.6 then break end
-			task.wait(0.08)
-		end
-		PortalCooldowns[partnerPortal]=os.clock()+0.25
-		IsWarping=false
-	end)
+	RestoreCharacterAfterWarp(char,shrinkParts,oldAutoRotate)
+	if partnerPortal then
+		PortalCooldowns[partnerPortal]=os.clock()+0.35
+	end
 end
 
 local function CreatePortalAtSurface(slotIdx,pos,rawNormal,colorTheme)
@@ -1345,7 +1393,7 @@ local function CreatePortalAtSurface(slotIdx,pos,rawNormal,colorTheme)
 	emitter.Size=NumberSequence.new({NumberSequenceKeypoint.new(0,0.40),NumberSequenceKeypoint.new(1,0)})
 	emitter.Transparency=NumberSequence.new(0.05,1)
 	emitter.Lifetime=NumberRange.new(0.45,0.9)
-	emitter.Rate=38
+	emitter.Rate=24
 	emitter.Speed=NumberRange.new(2.0,4.6)
 	emitter.Shape=Enum.ParticleEmitterShape.Disc
 	emitter.EmissionDirection=Enum.NormalId.Front
@@ -1413,14 +1461,14 @@ local function CreatePortalAtSurface(slotIdx,pos,rawNormal,colorTheme)
 	fleckHolder.BackgroundTransparency=1
 	fleckHolder.Parent=sGui
 
-	for i=1,16 do
-		local ang=math.rad(i*22.5)
+	for i=1,12 do
+		local ang=math.rad(i*30)
 		local rad=0.16+((i%4)*0.078)
 		local dot=Instance.new("Frame")
 		dot.Name="Fleck"
 		dot.AnchorPoint=Vector2.new(0.5,0.5)
 		dot.Position=UDim2.new(0.5+math.cos(ang)*rad,0,0.5+math.sin(ang)*rad,0)
-		dot.Size=UDim2.new(0,14+(i%3)*6,0,11+(i%2)*5)
+		dot.Size=UDim2.new(0,14+(i%3)*5,0,11+(i%2)*4)
 		dot.BackgroundColor3=colorTheme.Glow
 		dot.BorderSizePixel=0
 		dot.Parent=fleckHolder
@@ -1444,14 +1492,11 @@ local function CreatePortalAtSurface(slotIdx,pos,rawNormal,colorTheme)
 	local entry={Slot=slotIdx,Model=model,Pos=pos,Normal=normal,Layers={layer1,layer2,layer3,fleckHolder}}
 	Portals[slotIdx]=entry
 	UpdateClearLabel()
-	SyncState("PortalSpawned",{Slot=slotIdx,Pos=pos,Normal=normal,Color=colorTheme.Name})
+	SyncPortalRemote("PortalSpawned",{Slot=slotIdx,Pos=pos,Normal=normal,Color=colorTheme.Name})
 
 	trigger.Touched:Connect(function(hit)
 		if IsWarping then return end
-		if trigger:GetAttribute("GateReady")==false then
-			NotifyStatus("เลือกเป้าหมายก่อนเปิดประตู",Color3.fromRGB(226,232,240))
-			return
-		end
+		if trigger:GetAttribute("GateReady")==false then return end
 		if os.clock()<(PortalCooldowns[entry] or 0) then return end
 		if hit and LP.Character and hit:IsDescendantOf(LP.Character) then
 			local otherIdx=(slotIdx==1) and 2 or 1
@@ -1477,7 +1522,7 @@ end)
 TpPlayerBtn.MouseButton1Click:Connect(function()
 	local rawName=string.gsub(TargetBox.Text,"%s+","")
 	if rawName=="" then
-		NotifyStatus("เลือกเป้าหมายก่อนเปิดประตู",Color3.fromRGB(226,232,240))
+		NotifyStatus("Enter player name first",Color3.fromRGB(248,113,113))
 		return
 	end
 	WatchedUsername=rawName
@@ -1495,33 +1540,66 @@ TpPlayerBtn.MouseButton1Click:Connect(function()
 	else
 		CreatePortalAtSurface(2,myHrp.Position+(myHrp.CFrame.LookVector*8),myHrp.CFrame.LookVector,c)
 		SetPortalOpenState(Portals[2],false)
-		NotifyStatus("เลือกเป้าหมายก่อน หรือรอผู้เล่นอยู่ในแมพ",Color3.fromRGB(226,232,240))
+		NotifyStatus("Waiting for target in server",Color3.fromRGB(251,191,36))
 	end
 end)
+
+local function GetArmAnimator(char)
+	local hum=char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return nil,nil end
+	local animator=hum:FindFirstChildOfClass("Animator")
+	if not animator then
+		animator=Instance.new("Animator")
+		animator.Parent=hum
+	end
+	local rigType=hum.RigType
+	return hum,animator,rigType
+end
+
+local function EnsureHandTracks(char)
+	local _,animator,rigType=GetArmAnimator(char)
+	if not animator then return end
+	if not EquippedTrack then
+		local aimAnim=Instance.new("Animation")
+		aimAnim.AnimationId=(rigType==Enum.HumanoidRigType.R15) and "rbxassetid://507768375" or "rbxassetid://180435571"
+		local ok,tr=pcall(function() return animator:LoadAnimation(aimAnim) end)
+		if ok and tr then
+			EquippedTrack=tr
+			EquippedTrack.Priority=Enum.AnimationPriority.Action
+			EquippedTrack.Looped=true
+		end
+	end
+	if not FireTrack then
+		local fireAnim=Instance.new("Animation")
+		fireAnim.AnimationId=(rigType==Enum.HumanoidRigType.R15) and "rbxassetid://507765644" or "rbxassetid://182393478"
+		local ok,tr=pcall(function() return animator:LoadAnimation(fireAnim) end)
+		if ok and tr then
+			FireTrack=tr
+			FireTrack.Priority=Enum.AnimationPriority.Action4
+			FireTrack.Looped=false
+		end
+	end
+end
 
 local function PlayHandOnlyAnimation()
 	if HandAnimPlaying then return end
 	HandAnimPlaying=true
 	local char=LP.Character
-	local rArm=char and (char:FindFirstChild("Right Arm") or char:FindFirstChild("RightUpperArm"))
-	local kickCF=CFrame.new(0,0.04,0.18)*CFrame.Angles(math.rad(14),0,0)
+	EnsureHandTracks(char)
+	if FireTrack then
+		pcall(function() FireTrack:Play(0.05,1,1.35) end)
+	end
+	local kickCF=CFrame.new(0,0.03,0.14)*CFrame.Angles(math.rad(10),0,0)
 	for p,baseOff in pairs(BaseGunOffsets) do
 		if p and p.Parent then
 			p.CFrame=Handle.CFrame*kickCF*baseOff
 		end
 	end
-	local origArmCF=rArm and rArm:IsA("BasePart") and rArm.CFrame or nil
-	if rArm and rArm:IsA("BasePart") then
-		rArm.CFrame=origArmCF*CFrame.new(0,0,0.10)*CFrame.Angles(math.rad(12),0,0)
-	end
-	task.delay(0.08,function()
+	task.delay(0.14,function()
 		for p,baseOff in pairs(BaseGunOffsets) do
 			if p and p.Parent then
 				p.CFrame=Handle.CFrame*baseOff
 			end
-		end
-		if rArm and rArm:IsA("BasePart") and origArmCF then
-			rArm.CFrame=origArmCF
 		end
 		HandAnimPlaying=false
 	end)
@@ -1551,7 +1629,7 @@ RunService.RenderStepped:Connect(function(dt)
 		end
 	end
 
-	for _,entry in ipairs(Portals) do
+	for _,entry in pairs(Portals) do
 		if entry and entry.Model and entry.Model.Parent and entry.Layers then
 			entry.Layers[1].Rotation=(entry.Layers[1].Rotation+220*dt)%360
 			entry.Layers[2].Rotation=(entry.Layers[2].Rotation-165*dt)%360
@@ -1582,48 +1660,75 @@ local function ShootPortal()
 	local hitPos=hit and hit.Position or (rayOrigin+rayDir)
 	local hitNorm=hit and hit.Normal or Vector3.new(0,1,0)
 
-	local bolt=Instance.new("Part")
-	bolt.Name="PortalBolt"
-	bolt.Size=Vector3.new(0.72,0.72,3.4)
-	bolt.Color=c.Glow
-	bolt.Material=Enum.Material.Neon
-	bolt.Anchored=true
-	bolt.CanCollide=false
-	bolt.CFrame=CFrame.lookAt(muzzlePos,hitPos)
-	bolt.Parent=Folder
+	if ActiveEffects<MaxEffects then
+		ActiveEffects+=1
+		local bolt=Instance.new("Part")
+		bolt.Name="PortalBolt"
+		bolt.Size=Vector3.new(0.72,0.72,3.4)
+		bolt.Color=c.Glow
+		bolt.Material=Enum.Material.Neon
+		bolt.Anchored=true
+		bolt.CanCollide=false
+		bolt.CFrame=CFrame.lookAt(muzzlePos,hitPos)
+		bolt.Parent=Folder
 
-	local dist=(hitPos-muzzlePos).Magnitude
-	local dur=math.clamp(dist/560,0.02,0.16)
-	local tw=TweenService:Create(bolt,TweenInfo.new(dur,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{CFrame=CFrame.lookAt(hitPos,hitPos+(hitPos-muzzlePos).Unit)})
-	tw:Play()
-	tw.Completed:Connect(function()
-		bolt:Destroy()
-		if PendingMapTarget then
-			CreatePortalAtSurface(1,hitPos,hitNorm,c)
-			CreatePortalAtSurface(2,PendingMapTarget.Pos,PendingMapTarget.Normal,c)
-			PendingMapTarget=nil
-			NextSlot=1
-		else
-			CreatePortalAtSurface(NextSlot,hitPos,hitNorm,c)
-			NextSlot=(NextSlot==1) and 2 or 1
-		end
-	end)
+		local dist=(hitPos-muzzlePos).Magnitude
+		local dur=math.clamp(dist/560,0.02,0.16)
+		local tw=TweenService:Create(bolt,TweenInfo.new(dur,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{CFrame=CFrame.lookAt(hitPos,hitPos+(hitPos-muzzlePos).Unit)})
+		tw:Play()
+		tw.Completed:Connect(function()
+			if bolt and bolt.Parent then bolt:Destroy() end
+			ActiveEffects=math.max(0,ActiveEffects-1)
+			if ActiveMapPin then
+				CreatePortalAtSurface(1,hitPos,hitNorm,c)
+				CreatePortalAtSurface(2,ActiveMapPin.Pos,ActiveMapPin.Normal,c)
+				ActiveMapPin=nil
+				NextSlot=1
+			else
+				CreatePortalAtSurface(NextSlot,hitPos,hitNorm,c)
+				NextSlot=(NextSlot==1) and 2 or 1
+			end
+		end)
+	else
+		CreatePortalAtSurface(NextSlot,hitPos,hitNorm,c)
+		NextSlot=(NextSlot==1) and 2 or 1
+	end
 end
 
 FireBtn.MouseButton1Click:Connect(ShootPortal)
 
 Tool.Equipped:Connect(function()
 	HUD.Visible=true
+	EnsureHandTracks(LP.Character)
+	if EquippedTrack then
+		pcall(function() EquippedTrack:Play(0.12) end)
+	end
 	Folder:SetAttribute("GunEquipped",true)
-	SyncState("GunEquipped",{Equipped=true})
+	SyncPortalRemote("GunEquipped",{Equipped=true})
 end)
 
 Tool.Unequipped:Connect(function()
 	HUD.Visible=false
 	MapBackdrop.Visible=false
 	RiftFrame.Visible=false
+	if EquippedTrack then pcall(function() EquippedTrack:Stop(0.1) end) end
+	if FireTrack then pcall(function() FireTrack:Stop(0.1) end) end
 	Folder:SetAttribute("GunEquipped",false)
-	SyncState("GunEquipped",{Equipped=false})
+	SyncPortalRemote("GunEquipped",{Equipped=false})
+end)
+
+LP.CharacterAdded:Connect(function(newChar)
+	EquippedTrack=nil
+	FireTrack=nil
+	HandAnimPlaying=false
+	IsWarping=false
+	RandomMapMode=false
+	task.defer(function()
+		if Tool.Parent~=LP.Backpack and Tool.Parent~=newChar then
+			Tool.Parent=LP:WaitForChild("Backpack")
+		end
+		EnsureHandTracks(newChar)
+	end)
 end)
 
 Tool.Parent=LP:WaitForChild("Backpack")
