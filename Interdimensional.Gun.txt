@@ -942,13 +942,13 @@ do
 	UI.EffectsToggle = MakeSettingToggle("EffectsToggle", 94)
 	UI.TerrainToggle = MakeSettingToggle("TerrainToggle", 138)
 
-	-- ===== ตัวเลื่อนขนาดประตูมิติ =====
+	-- ===== ขนาดประตูมิติ (ใส่ตัวเลขได้ไม่จำกัด) =====
 	local SizeLabel = Instance.new("TextLabel")
 	SizeLabel.Name = "PortalSizeLabel"
 	SizeLabel.Size = UDim2.new(1, -28, 0, 22)
 	SizeLabel.Position = UDim2.new(0, 14, 0, 186)
 	SizeLabel.BackgroundTransparency = 1
-	SizeLabel.Text = "ขนาดประตูมิติ: 7.6"
+	SizeLabel.Text = "ขนาดประตูมิติ (ใส่ตัวเลขได้ไม่จำกัด)"
 	SizeLabel.TextColor3 = Color3.fromRGB(248, 250, 252)
 	SizeLabel.Font = Enum.Font.GothamBold
 	SizeLabel.TextSize = 12
@@ -957,96 +957,74 @@ do
 	SizeLabel.Parent = SettingsFrame
 	UI.PortalSizeLabel = SizeLabel
 
-	local SizeTrack = Instance.new("Frame")
-	SizeTrack.Name = "SizeTrack"
-	SizeTrack.Size = UDim2.new(1, -28, 0, 28)
-	SizeTrack.Position = UDim2.new(0, 14, 0, 212)
-	SizeTrack.BackgroundColor3 = Color3.fromRGB(30, 38, 56)
-	SizeTrack.BorderSizePixel = 0
-	SizeTrack.ZIndex = 66
-	SizeTrack.Parent = SettingsFrame
-	Instance.new("UICorner", SizeTrack).CornerRadius = UDim.new(0, 8)
+	local SizeBox = Instance.new("TextBox")
+	SizeBox.Name = "PortalSizeBox"
+	SizeBox.Size = UDim2.new(0.55, 0, 0, 34)
+	SizeBox.Position = UDim2.new(0, 14, 0, 212)
+	SizeBox.BackgroundColor3 = Color3.fromRGB(30, 38, 56)
+	SizeBox.Text = tostring(S.PortalSize or 7.6)
+	SizeBox.PlaceholderText = "เช่น 7.6 / 50 / 200 / 1000"
+	SizeBox.TextColor3 = Color3.fromRGB(248, 250, 252)
+	SizeBox.PlaceholderColor3 = Color3.fromRGB(148, 163, 184)
+	SizeBox.Font = Enum.Font.GothamBold
+	SizeBox.TextSize = 14
+	SizeBox.ClearTextOnFocus = false
+	SizeBox.ZIndex = 66
+	SizeBox.Parent = SettingsFrame
+	Instance.new("UICorner", SizeBox).CornerRadius = UDim.new(0, 8)
+	UI.PortalSizeBox = SizeBox
 
-	local SizeFill = Instance.new("Frame")
-	SizeFill.Name = "SizeFill"
-	SizeFill.Size = UDim2.new(0.07, 0, 1, 0) -- ~7.6/100
-	SizeFill.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
-	SizeFill.BorderSizePixel = 0
-	SizeFill.ZIndex = 67
-	SizeFill.Parent = SizeTrack
-	Instance.new("UICorner", SizeFill).CornerRadius = UDim.new(0, 8)
-	UI.SizeFill = SizeFill
+	local SizeApplyBtn = Instance.new("TextButton")
+	SizeApplyBtn.Name = "PortalSizeApply"
+	SizeApplyBtn.Size = UDim2.new(0.35, 0, 0, 34)
+	SizeApplyBtn.Position = UDim2.new(0.62, 0, 0, 212)
+	SizeApplyBtn.BackgroundColor3 = Color3.fromRGB(22, 163, 74)
+	SizeApplyBtn.Text = "ใช้ขนาด"
+	SizeApplyBtn.TextColor3 = Color3.fromRGB(248, 250, 252)
+	SizeApplyBtn.Font = Enum.Font.GothamBold
+	SizeApplyBtn.TextSize = 13
+	SizeApplyBtn.ZIndex = 66
+	SizeApplyBtn.Parent = SettingsFrame
+	Instance.new("UICorner", SizeApplyBtn).CornerRadius = UDim.new(0, 8)
+	UI.PortalSizeApply = SizeApplyBtn
 
-	local SizeKnob = Instance.new("TextButton")
-	SizeKnob.Name = "SizeKnob"
-	SizeKnob.Size = UDim2.new(0, 22, 0, 22)
-	SizeKnob.Position = UDim2.new(0.07, -11, 0.5, -11)
-	SizeKnob.BackgroundColor3 = Color3.fromRGB(248, 250, 252)
-	SizeKnob.Text = ""
-	SizeKnob.AutoButtonColor = false
-	SizeKnob.ZIndex = 68
-	SizeKnob.Parent = SizeTrack
-	Instance.new("UICorner", SizeKnob).CornerRadius = UDim.new(1, 0)
-	UI.SizeKnob = SizeKnob
-	UI.SizeTrack = SizeTrack
-
-	local draggingSize = false
-	local function SetPortalSizeFromAlpha(alpha)
-		alpha = math.clamp(alpha, 0, 1)
-		-- ขนาด 2 ถึง 100
-		local size = 2 + alpha * (100 - 2)
-		size = math.floor(size * 10 + 0.5) / 10
-		S.PortalSize = size
-		SizeFill.Size = UDim2.new(alpha, 0, 1, 0)
-		SizeKnob.Position = UDim2.new(alpha, -11, 0.5, -11)
-		SizeLabel.Text = string.format("ขนาดประตูมิติ: %.1f", size)
-		-- อัปเดตประตูที่มีอยู่ทันที
+	local function ApplyPortalSize(raw)
+		local n = tonumber(raw)
+		if not n or n ~= n or n == math.huge or n == -math.huge then
+			NotifyStatus("ใส่ตัวเลขขนาดให้ถูกต้อง", Color3.fromRGB(248, 113, 113))
+			SizeBox.Text = tostring(S.PortalSize or 7.6)
+			return
+		end
+		-- ไร้ขีดจำกัดด้านบน ขั้นต่ำเล็กน้อยกันพัง
+		if n < 0.5 then n = 0.5 end
+		S.PortalSize = n
+		SizeBox.Text = tostring(n)
+		SizeLabel.Text = "ขนาดประตูมิติ: " .. tostring(n) .. " (ไม่จำกัด)"
 		for _, entry in pairs(S.Portals) do
 			if entry and entry.Model and entry.Model.Parent and entry.IsOpen then
 				local surf = entry.Model:FindFirstChild("PortalSurface")
 				if surf then
 					TweenService:Create(surf, TweenInfo.new(0.15), {
-						Size = Vector3.new(size, size, 0.05)
+						Size = Vector3.new(n, n, 0.05)
 					}):Play()
 				end
 				local trig = entry.Model:FindFirstChild("PortalTrigger")
 				if trig and trig:IsA("BasePart") then
-					local tSize = math.max(3.5, size * 0.55)
-					trig.Size = Vector3.new(math.min(tSize, 12), size * 1.05, size * 1.05)
+					local tSize = math.max(3.5, n * 0.55)
+					-- ไม่จำกัดขนาด trigger ด้วย
+					trig.Size = Vector3.new(tSize, n * 1.05, n * 1.05)
 				end
 			end
 		end
+		NotifyStatus("ตั้งขนาดประตูเป็น " .. tostring(n) .. " แล้ว", Color3.fromRGB(74, 222, 128))
 	end
-	UI.SetPortalSizeFromAlpha = SetPortalSizeFromAlpha
+	UI.ApplyPortalSize = ApplyPortalSize
 
-	SizeKnob.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			draggingSize = true
-		end
+	SizeApplyBtn.MouseButton1Click:Connect(function()
+		ApplyPortalSize(SizeBox.Text)
 	end)
-	SizeTrack.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			draggingSize = true
-			local abs = SizeTrack.AbsolutePosition
-			local w = SizeTrack.AbsoluteSize.X
-			local alpha = math.clamp((input.Position.X - abs.X) / w, 0, 1)
-			SetPortalSizeFromAlpha(alpha)
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(input)
-		if not draggingSize then return end
-		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			local abs = SizeTrack.AbsolutePosition
-			local w = SizeTrack.AbsoluteSize.X
-			if w <= 0 then return end
-			local alpha = math.clamp((input.Position.X - abs.X) / w, 0, 1)
-			SetPortalSizeFromAlpha(alpha)
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			draggingSize = false
-		end
+	SizeBox.FocusLost:Connect(function(enter)
+		if enter then ApplyPortalSize(SizeBox.Text) end
 	end)
 end
 
@@ -1281,7 +1259,7 @@ local function SetPortalOpenState(entry, isOpen)
 			}):Play()
 			if trig and trig:IsA("BasePart") then
 				local tSize = math.max(3.5, sz * 0.55)
-				trig.Size = Vector3.new(math.min(tSize, 14), sz * 1.05, sz * 1.05)
+				trig.Size = Vector3.new(tSize, sz * 1.05, sz * 1.05)
 			end
 		else
 			TweenService:Create(surf, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
@@ -1980,7 +1958,7 @@ local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
 	trigger.Name = "PortalTrigger"
 	trigger.Shape = Enum.PartType.Cylinder
 	local tSize = math.max(3.5, sz * 0.55)
-	trigger.Size = Vector3.new(math.min(tSize, 14), sz * 1.05, sz * 1.05)
+	trigger.Size = Vector3.new(tSize, sz * 1.05, sz * 1.05)
 	trigger.Transparency = 1
 	trigger.Anchored = true
 	trigger.CanCollide = false
@@ -2051,9 +2029,11 @@ local function RefreshSettingsPanel()
 	UI.DevicePulseToggle.Text = "เอฟเฟกต์อุปกรณ์: " .. (S.ControllerPulseEnabled and "เปิด" or "ปิด")
 	UI.EffectsToggle.Text = "อนุภาคประตูมิติ: " .. (S.PortalEffectsEnabled and "เปิด" or "ปิด")
 	UI.TerrainToggle.Text = "สแกนพื้นผิวแผนที่: " .. (S.MapTerrainEnabled and "เปิด" or "ปิด")
-	if UI.PortalSizeLabel and UI.SetPortalSizeFromAlpha then
-		local alpha = math.clamp(((S.PortalSize or 7.6) - 2) / (100 - 2), 0, 1)
-		UI.SetPortalSizeFromAlpha(alpha)
+	if UI.PortalSizeBox then
+		UI.PortalSizeBox.Text = tostring(S.PortalSize or 7.6)
+	end
+	if UI.PortalSizeLabel then
+		UI.PortalSizeLabel.Text = "ขนาดประตูมิติ: " .. tostring(S.PortalSize or 7.6) .. " (ไม่จำกัด)"
 	end
 end
 
