@@ -110,9 +110,10 @@ Tool.Grip=CFrame.new(0,-0.46,0.44)
 local Handle=Instance.new("Part")
 Handle.Name="Handle"
 Handle.Size=Vector3.new(0.72,0.72,0.72)
-Handle.Color=Color3.fromRGB(24,29,40)
-Handle.Material=Enum.Material.SmoothPlastic
+Handle.Color=Color3.fromRGB(20,25,36)
+Handle.Material=Enum.Material.Metal
 Handle.CanCollide=false
+Handle.Massless=true
 Handle.Parent=Tool
 
 local c0=ColorList[1]
@@ -123,10 +124,12 @@ local function AttachControllerPart(name,size,shape,color,material,offset,role)
 	local part=Instance.new("Part")
 	part.Name=name
 	part.Size=size
-	part.Shape=shape
+	part.Shape=shape or Enum.PartType.Block
 	part.Color=color
 	part.Material=material
 	part.CanCollide=false
+	part.CanTouch=false
+	part.CanQuery=false
 	part.Massless=true
 	part.CFrame=Handle.CFrame*offset
 	part.Parent=Tool
@@ -138,9 +141,35 @@ local function AttachControllerPart(name,size,shape,color,material,offset,role)
 	return part
 end
 
-local OuterRing=AttachControllerPart("ControllerOuterRing",Vector3.new(0.16,0.94,0.94),Enum.PartType.Cylinder,Color3.fromRGB(40,48,66),Enum.Material.Metal,CFrame.Angles(0,0,math.rad(90)))
-local EnergyRing=AttachControllerPart("ControllerEnergyRing",Vector3.new(0.18,0.72,0.72),Enum.PartType.Cylinder,c0.Main,Enum.Material.Neon,CFrame.Angles(0,0,math.rad(90)),"Main")
-local ControllerCore=AttachControllerPart("ControllerCore",Vector3.new(0.48,0.48,0.48),Enum.PartType.Ball,c0.Glow,Enum.Material.Neon,CFrame.new(),"Glow")
+local Metal=Enum.Material.Metal
+local Smooth=Enum.Material.SmoothPlastic
+local Neon=Enum.Material.Neon
+local Dark=Color3.fromRGB(13,18,30)
+local Steel=Color3.fromRGB(48,58,78)
+local Edge=Color3.fromRGB(100,116,139)
+local function GunPart(name,size,color,mat,x,y,z,role,shape,rot)
+	return AttachControllerPart(name,size,shape or Enum.PartType.Block,color,mat,CFrame.new(x,y,z)*(rot or CFrame.new()),role)
+end
+GunPart("GunMainChassis",Vector3.new(1.02,0.82,3.25),Dark,Metal,0,0,-0.95)
+GunPart("UpperArmoredShell",Vector3.new(1.18,0.34,2.72),Steel,Metal,0,0.43,-1.03)
+GunPart("LowerReinforcedShell",Vector3.new(0.92,0.24,2.25),Dark,Metal,0,-0.39,-1.04)
+GunPart("RearPowerHousing",Vector3.new(1.22,0.9,0.72),Dark,Metal,0,0,-2.52)
+GunPart("PortalBarrel",Vector3.new(0.78,0.66,1.08),Steel,Metal,0,0,-3.25)
+GunPart("MuzzleFrame",Vector3.new(1.12,1.04,0.18),Edge,Metal,0,0,-3.86)
+GunPart("MuzzleEnergyAperture",Vector3.new(0.78,0.76,0.12),c0.Deep,Neon,0,0,-3.97,"Deep")
+GunPart("TopPicatinnyRail",Vector3.new(0.34,0.16,2.55),Dark,Metal,0,0.68,-1.42)
+GunPart("InfinitySightBase",Vector3.new(0.72,0.22,0.64),Dark,Metal,0,0.77,-2.08)
+GunPart("InfinitySightDisplay",Vector3.new(0.56,0.08,0.42),c0.Deep,Neon,0,0.91,-2.08,"Deep")
+GunPart("ErgonomicGrip",Vector3.new(0.76,1.38,0.72),Dark,Smooth,0,-1.03,-0.78,nil,nil,CFrame.Angles(math.rad(-12),0,0))
+GunPart("GripEnergyLine",Vector3.new(0.08,1.12,0.12),c0.Main,Neon,0.39,-1.02,-0.82,"Main",nil,CFrame.Angles(math.rad(-12),0,0))
+GunPart("SideArmorPanel",Vector3.new(0.08,0.5,1.55),Dark,Metal,0.58,0.02,-1.32)
+GunPart("SideEnergyStrip",Vector3.new(0.07,0.12,1.72),c0.Main,Neon,0.64,0.16,-1.36,"Main")
+GunPart("ReactorMount",Vector3.new(0.16,0.94,0.94),Steel,Metal,0.62,0.05,-1.9,nil,Enum.PartType.Cylinder,CFrame.Angles(0,0,math.rad(90)))
+GunPart("ControllerOuterRing",Vector3.new(0.19,0.82,0.82),Edge,Metal,0.75,0.05,-1.9,nil,Enum.PartType.Cylinder,CFrame.Angles(0,0,math.rad(90)))
+GunPart("ControllerEnergyRing",Vector3.new(0.22,0.66,0.66),c0.Main,Neon,0.88,0.05,-1.9,"Main",Enum.PartType.Cylinder,CFrame.Angles(0,0,math.rad(90)))
+local ControllerCore=GunPart("ControllerCore",Vector3.new(0.42,0.42,0.42),c0.Glow,Neon,1.02,0.05,-1.9,"Glow",Enum.PartType.Ball)
+GunPart("RearBlueAccent",Vector3.new(0.08,0.2,0.48),c0.Main,Neon,0.66,0.05,-2.72,"Main")
+GunPart("FrontBlueAccent",Vector3.new(0.08,0.22,0.62),c0.Main,Neon,0.62,0.05,-3.38,"Main")
 
 local SGui=Instance.new("ScreenGui")
 SGui.Name="PortalControllerSystem"
@@ -1231,8 +1260,10 @@ ConfirmBtn.MouseButton1Click:Connect(function()
 		return
 	end
 	ActiveMapPin=PendingMapTarget.Pos
+	PendingMapTarget=nil
+	NextSlot=1
 	MapBackdrop.Visible=false
-	NotifyStatus("บันทึกจุดหมายแล้ว กดปุ่มวางประตูเพื่อสร้างประตูคู่",Color3.fromRGB(74,222,128))
+	NotifyStatus("บันทึกจุดหมายแล้ว วางประตูบานที่ 1 จากนั้นวางบานที่ 2",Color3.fromRGB(74,222,128))
 end)
 
 local function BuildSurfaceBasis(normal)
@@ -1298,65 +1329,21 @@ local function JumpIntoPortal(entryPortal,partnerPortal)
 		NotifyStatus("เลือกเป้าหมายก่อน หรือรอผู้เล่นอยู่ในแมพ",Color3.fromRGB(226,232,240))
 		return
 	end
-
 	local char=LP.Character
 	local hrp=char and char:FindFirstChild("HumanoidRootPart")
 	local hum=char and char:FindFirstChildOfClass("Humanoid")
 	if not hrp or not hum then return end
-
 	IsWarping=true
 	PortalCooldowns[entryPortal]=os.clock()+1.6
 	PortalCooldowns[partnerPortal]=os.clock()+1.6
-
 	local c=ColorList[ColorIdx]
 	SpawnPortalEntryBurst(entryPortal.Pos,c)
-
-	local oldAutoRotate=hum.AutoRotate
-	hum.AutoRotate=false
-	hum:ChangeState(Enum.HumanoidStateType.Jumping)
-	hrp.Anchored=true
-
-	local startPos=hrp.Position
-	local targetPos=entryPortal.Pos+(entryPortal.Normal*0.6)
-	local diveArc=Vector3.new(0,3.6,0)+(entryPortal.Normal*1.5)
-	local lookDir=targetPos-startPos
-	local flatDir=Vector3.new(lookDir.X,0,lookDir.Z)
-	if flatDir.Magnitude<0.05 then
-		flatDir=Vector3.new(hrp.CFrame.LookVector.X,0,hrp.CFrame.LookVector.Z)
-		if flatDir.Magnitude<0.05 then flatDir=Vector3.new(0,0,-1) end
-	end
-	local targetYawCF=CFrame.lookAt(targetPos,targetPos+flatDir.Unit)
-
-	local shrinkParts={}
-	for _,d in ipairs(char:GetDescendants()) do
-		if d:IsA("BasePart") then
-			table.insert(shrinkParts,{Part=d,Size=d.Size})
-			TweenService:Create(d,TweenInfo.new(0.24,Enum.EasingStyle.Quad,Enum.EasingDirection.In),{Size=d.Size*0.08}):Play()
-		end
-	end
-
-	local t0=os.clock()
-	while os.clock()-t0<0.26 do
-		local a=math.clamp((os.clock()-t0)/0.26,0,1)
-		local pos=startPos:Lerp(targetPos,a)+(diveArc*math.sin(a*math.pi))
-		hrp.CFrame=CFrame.new(pos)*targetYawCF.Rotation*CFrame.Angles(math.rad(-38*a),math.rad(160*a),0)
-		RunService.RenderStepped:Wait()
-	end
-
 	if PendingTeleportPlaceId then
-		for _,item in ipairs(shrinkParts) do
-			if item.Part and item.Part.Parent then
-				item.Part.Size=item.Size
-			end
-		end
-		hrp.Anchored=false
-		hum.AutoRotate=oldAutoRotate
-		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
 		local targetPlace=PendingTeleportPlaceId
 		local targetServer=PendingTeleportServerId
 		NotifyStatus("ผ่านประตูแล้ว กำลังเชื่อมต่อปลายทาง...",Color3.fromRGB(74,222,128))
-		local ok,err=pcall(function()
-			if targetServer then
+		local ok=pcall(function()
+			if targetServer and targetServer~="" then
 				TeleportService:TeleportToPlaceInstance(targetPlace,targetServer,LP)
 			else
 				TeleportService:Teleport(targetPlace,LP)
@@ -1364,35 +1351,30 @@ local function JumpIntoPortal(entryPortal,partnerPortal)
 		end)
 		if not ok then
 			ResetFailedTeleport()
+		else
+			task.delay(8,function()
+				if IsWarping then
+					IsWarping=false
+					NotifyStatus("ส่งคำขอวาร์ปแล้ว แต่ยังไม่ได้รับการยืนยันจากปลายทาง",Color3.fromRGB(248,191,36))
+				end
+			end)
 		end
 		return
 	end
-
-	local exitCF,launchVel=ComputeExitLaunch(partnerPortal)
-	hrp.CFrame=exitCF
-	SpawnPortalEntryBurst(exitCF.Position,c)
-
-	for _,item in ipairs(shrinkParts) do
-		if item.Part and item.Part.Parent then
-			TweenService:Create(item.Part,TweenInfo.new(0.20,Enum.EasingStyle.Back,Enum.EasingDirection.Out),{Size=item.Size}):Play()
-		end
-	end
-
-	hrp.Anchored=false
-	hrp.AssemblyLinearVelocity=launchVel
-	hum:ChangeState(Enum.HumanoidStateType.Jumping)
-	hum.AutoRotate=oldAutoRotate
-	SyncState("Warped",{Dest=exitCF.Position})
-
-	task.spawn(function()
-		local exitStart=os.clock()
-		while os.clock()-exitStart<2.2 do
-			if not hrp or not hrp.Parent then break end
-			if (hrp.Position-partnerPortal.Pos).Magnitude>7.5 and (os.clock()-exitStart)>0.6 then break end
-			task.wait(0.08)
-		end
-		PortalCooldowns[partnerPortal]=os.clock()+0.25
+	local exitPos=partnerPortal.Pos+(partnerPortal.Normal*4.2)+Vector3.new(0,2.2,0)
+	local look=Vector3.new(partnerPortal.Normal.X,0,partnerPortal.Normal.Z)
+	if look.Magnitude<0.05 then look=Vector3.new(hrp.CFrame.LookVector.X,0,hrp.CFrame.LookVector.Z) end
+	if look.Magnitude<0.05 then look=Vector3.new(0,0,-1) end
+	SpawnPortalEntryBurst(exitPos,c)
+	hrp.CFrame=CFrame.lookAt(exitPos,exitPos+look.Unit)
+	hrp.AssemblyLinearVelocity=Vector3.zero
+	hrp.AssemblyAngularVelocity=Vector3.zero
+	hum:ChangeState(Enum.HumanoidStateType.Running)
+	SyncState("Warped",{Dest=exitPos})
+	task.delay(0.65,function()
 		IsWarping=false
+		PortalCooldowns[entryPortal]=os.clock()+0.25
+		PortalCooldowns[partnerPortal]=os.clock()+0.25
 	end)
 end
 
@@ -1685,6 +1667,39 @@ local function ActivatePortal()
 		NotifyStatus("ไม่พบพื้นผิวในทิศทางที่เลือก จึงยังไม่วางประตู",Color3.fromRGB(248,191,36))
 		return
 	end
+	local shot=Instance.new("Part")
+	shot.Name="PortalEnergyProjectile"
+	shot.Shape=Enum.PartType.Ball
+	shot.Size=Vector3.new(0.28,0.28,0.28)
+	shot.Material=Enum.Material.Neon
+	shot.Color=c.Main
+	shot.CanCollide=false
+	shot.CanTouch=false
+	shot.CanQuery=false
+	shot.Anchored=true
+	shot.CFrame=CFrame.new(rayOrigin)
+	shot.Parent=Folder
+	local light=Instance.new("PointLight")
+	light.Color=c.Main
+	light.Brightness=2
+	light.Range=9
+	light.Parent=shot
+	local a0=Instance.new("Attachment")
+	a0.Position=Vector3.new(0,0.12,0)
+	a0.Parent=shot
+	local a1=Instance.new("Attachment")
+	a1.Position=Vector3.new(0,-0.12,0)
+	a1.Parent=shot
+	local trail=Instance.new("Trail")
+	trail.Attachment0=a0
+	trail.Attachment1=a1
+	trail.Color=ColorSequence.new(c.Glow,c.Main)
+	trail.Lifetime=0.16
+	trail.LightEmission=1
+	trail.Parent=shot
+	local flight=math.clamp((hit.Position-rayOrigin).Magnitude/1800,0.06,0.28)
+	TweenService:Create(shot,TweenInfo.new(flight,Enum.EasingStyle.Linear),{Position=hit.Position}):Play()
+	task.delay(flight+0.12,function() if shot and shot.Parent then shot:Destroy() end end)
 	if ControllerPulseEnabled and ControllerCore and ControllerCore.Parent then
 		local size=ControllerCore.Size
 		local up=TweenService:Create(ControllerCore,TweenInfo.new(0.08,Enum.EasingStyle.Quad,Enum.EasingDirection.Out),{Size=size*1.22})
@@ -1696,16 +1711,24 @@ local function ActivatePortal()
 	end
 	local hitPos=hit.Position
 	local hitNorm=hit.Normal
-	if PendingMapTarget then
-		CreatePortalAtSurface(1,hitPos,hitNorm,c)
-		CreatePortalAtSurface(2,PendingMapTarget.Pos,PendingMapTarget.Normal,c)
-		PendingMapTarget=nil
-		NextSlot=1
-	else
-		CreatePortalAtSurface(NextSlot,hitPos,hitNorm,c)
-		NextSlot=(NextSlot==1) and 2 or 1
+	if NextSlot==1 and ActiveMapPin then
+		local pinHit=workspace:Raycast(ActiveMapPin+Vector3.new(0,90,0),Vector3.new(0,-220,0),rayParams)
+		if pinHit then
+			hitPos=pinHit.Position
+			hitNorm=pinHit.Normal
+		end
+		ActiveMapPin=nil
+		TempWorldPin=nil
 	end
-	NotifyStatus("สร้างประตูแล้ว",Color3.fromRGB(74,222,128))
+	if NextSlot==1 then
+		CreatePortalAtSurface(1,hitPos,hitNorm,c)
+		NextSlot=2
+		NotifyStatus("สร้างประตูบานที่ 1 แล้ว เล็งพื้นผิวเพื่อวางบานที่ 2",Color3.fromRGB(74,222,128))
+	else
+		CreatePortalAtSurface(2,hitPos,hitNorm,c)
+		NextSlot=1
+		NotifyStatus("สร้างประตูบานที่ 2 แล้ว ประตูทั้งคู่พร้อมใช้งาน",Color3.fromRGB(74,222,128))
+	end
 end
 
 PortalActionBtn.MouseButton1Click:Connect(ActivatePortal)
