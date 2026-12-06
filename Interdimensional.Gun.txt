@@ -12,10 +12,6 @@ if not LP then
 	return
 end
 
-if not LP.Character then
-	LP.CharacterAdded:Wait()
-end
-
 local PGui = LP:WaitForChild("PlayerGui", 15)
 local Backpack = LP:WaitForChild("Backpack", 15)
 if not PGui or not Backpack then
@@ -23,14 +19,14 @@ if not PGui or not Backpack then
 	return
 end
 
-if PGui:FindFirstChild("PortalControllerSystem") then PGui.PortalControllerSystem:Destroy() end
-if PGui:FindFirstChild("PortalGunSystem") then PGui.PortalGunSystem:Destroy() end
-if Backpack:FindFirstChild("PortalController") then Backpack.PortalController:Destroy() end
-if Backpack:FindFirstChild("PortalGun") then Backpack.PortalGun:Destroy() end
-if LP.Character and LP.Character:FindFirstChild("PortalController") then LP.Character.PortalController:Destroy() end
-if LP.Character and LP.Character:FindFirstChild("PortalGun") then LP.Character.PortalGun:Destroy() end
-if workspace:FindFirstChild("PortalControllerFolder") then workspace.PortalControllerFolder:Destroy() end
-if workspace:FindFirstChild("PortalGunFolder") then workspace.PortalGunFolder:Destroy() end
+for _, old in ipairs({
+	PGui:FindFirstChild("PortalControllerSystem"),
+	PGui:FindFirstChild("PortalGunSystem"),
+	workspace:FindFirstChild("PortalControllerFolder"),
+	workspace:FindFirstChild("PortalGunFolder"),
+}) do
+	if old then old:Destroy() end
+end
 
 local Folder = Instance.new("Folder")
 Folder.Name = "PortalControllerFolder"
@@ -105,8 +101,9 @@ local S = {
 	NextActivationAt = 0,
 	ThumbCache = {},
 	DeviceGlowParts = {},
+	ControllerCores = {},
 	RecoilStartTime = -10,
-	RecoilDuration = 0.28,
+	RecoilDuration = 0.26,
 	LastMotorOffset = {},
 	LastMotorWritten = {},
 	ActiveTouches = {},
@@ -123,6 +120,33 @@ local S = {
 }
 
 local UI = {}
+local ActiveTool = nil
+local ActiveHandle = nil
+
+local function PlaySoundCue(kind, parentObj)
+	local targetParent = parentObj or Folder
+	local snd = Instance.new("Sound")
+	snd.RollOffMode = Enum.RollOffMode.Linear
+	snd.RollOffMaxDistance = 65
+	if kind == "shoot" then
+		snd.PlaybackSpeed = 1.45
+		snd.Volume = 0.55
+	elseif kind == "open" then
+		snd.PlaybackSpeed = 1.15
+		snd.Volume = 0.65
+	elseif kind == "close" then
+		snd.PlaybackSpeed = 0.72
+		snd.Volume = 0.55
+	elseif kind == "warp" then
+		snd.PlaybackSpeed = 1.85
+		snd.Volume = 0.75
+	end
+	snd.Parent = targetParent
+	snd:Play()
+	task.delay(1.2, function()
+		if snd and snd.Parent then snd:Destroy() end
+	end)
+end
 
 local function GetSafeTopOffset()
 	local topY = 64
@@ -133,26 +157,53 @@ local function GetSafeTopOffset()
 	return topY + 12
 end
 
-local Tool = Instance.new("Tool")
-Tool.Name = "PortalController"
-Tool.ToolTip = "Dimension Side Door Gun"
-Tool.RequiresHandle = true
-Tool.Grip = CFrame.new(0, -0.18, 0.16)
+local function ClearRecoilTracking()
+	for motor, lastO in pairs(S.LastMotorOffset) do
+		if motor and motor.Parent and S.LastMotorWritten[motor] then
+			motor.Transform = motor.Transform * lastO:Inverse()
+		end
+	end
+	S.LastMotorOffset = {}
+	S.LastMotorWritten = {}
+end
 
-local Handle = Instance.new("Part")
-Handle.Name = "Handle"
-Handle.Size = Vector3.new(0.32, 0.56, 0.34)
-Handle.Color = Color3.fromRGB(20, 25, 36)
-Handle.Material = Enum.Material.Metal
-Handle.Transparency = 1
-Handle.CanCollide = false
-Handle.CanTouch = false
-Handle.CanQuery = false
-Handle.Massless = true
-Handle.Parent = Tool
+local function BuildGunTool(targetBackpack)
+	S.DeviceGlowParts = {}
+	S.ControllerCores = {}
 
-do
-	local c0 = ColorList[1]
+	for _, bp in ipairs(Players:GetPlayers()) do
+		local b = bp:FindFirstChild("Backpack")
+		if b then
+			for _, t in ipairs({"PortalController", "PortalGun"}) do
+				if b:FindFirstChild(t) then b[t]:Destroy() end
+			end
+		end
+		if bp.Character then
+			for _, t in ipairs({"PortalController", "PortalGun"}) do
+				if bp.Character:FindFirstChild(t) then bp.Character[t]:Destroy() end
+			end
+		end
+	end
+
+	local tool = Instance.new("Tool")
+	tool.Name = "PortalController"
+	tool.ToolTip = "Dimension Side Door Gun"
+	tool.RequiresHandle = true
+	tool.Grip = CFrame.new(0, -0.18, 0.16)
+
+	local handle = Instance.new("Part")
+	handle.Name = "Handle"
+	handle.Size = Vector3.new(0.32, 0.56, 0.34)
+	handle.Color = Color3.fromRGB(20, 25, 36)
+	handle.Material = Enum.Material.Metal
+	handle.Transparency = 1
+	handle.CanCollide = false
+	handle.CanTouch = false
+	handle.CanQuery = false
+	handle.Massless = true
+	handle.Parent = tool
+
+	local c0 = ColorList[S.ColorIdx]
 	local Metal = Enum.Material.Metal
 	local Smooth = Enum.Material.SmoothPlastic
 	local Neon = Enum.Material.Neon
@@ -171,12 +222,12 @@ do
 		part.CanTouch = false
 		part.CanQuery = false
 		part.Massless = true
-		part.CFrame = Handle.CFrame * (CFrame.new(x, y, z) * (rot or CFrame.new()))
-		part.Parent = Tool
+		part.CFrame = handle.CFrame * (CFrame.new(x, y, z) * (rot or CFrame.new()))
+		part.Parent = tool
 		local weld = Instance.new("WeldConstraint")
-		weld.Part0 = Handle
+		weld.Part0 = handle
 		weld.Part1 = part
-		weld.Parent = Handle
+		weld.Parent = handle
 		if role then table.insert(S.DeviceGlowParts, {Part = part, Role = role}) end
 		return part
 	end
@@ -192,17 +243,42 @@ do
 	GunPart("InfinitySightBase", Vector3.new(0.32, 0.10, 0.28), Dark, Metal, 0, 0.51, -0.88)
 	GunPart("InfinitySightDisplay", Vector3.new(0.24, 0.04, 0.18), c0.Main, Neon, 0, 0.57, -0.88, "Main")
 	GunPart("ErgonomicGrip", Vector3.new(0.32, 0.60, 0.32), Dark, Smooth, 0, -0.26, -0.28, nil, nil, CFrame.Angles(math.rad(-12), 0, 0))
-	GunPart("GripEnergyLine", Vector3.new(0.04, 0.48, 0.06), c0.Main, Neon, 0.17, -0.26, -0.30, "Main", nil, CFrame.Angles(math.rad(-12), 0, 0))
-	GunPart("SideArmorPanel", Vector3.new(0.04, 0.22, 0.66), Dark, Metal, 0.25, 0.19, -0.56)
-	GunPart("SideEnergyStrip", Vector3.new(0.03, 0.05, 0.74), c0.Main, Neon, 0.27, 0.25, -0.58, "Main")
-	GunPart("ReactorMount", Vector3.new(0.07, 0.40, 0.40), Steel, Metal, 0.26, 0.20, -0.80, nil, Enum.PartType.Cylinder, CFrame.Angles(0, 0, math.rad(90)))
-	GunPart("ControllerOuterRing", Vector3.new(0.08, 0.35, 0.35), Edge, Metal, 0.32, 0.20, -0.80, nil, Enum.PartType.Cylinder, CFrame.Angles(0, 0, math.rad(90)))
-	GunPart("ControllerEnergyRing", Vector3.new(0.10, 0.28, 0.28), c0.Main, Neon, 0.37, 0.20, -0.80, "Main", Enum.PartType.Cylinder, CFrame.Angles(0, 0, math.rad(90)))
-	UI.ControllerCore = GunPart("ControllerCore", Vector3.new(0.18, 0.18, 0.18), c0.Glow, Neon, 0.43, 0.20, -0.80, "Glow", Enum.PartType.Ball)
-	GunPart("RearAccent", Vector3.new(0.04, 0.09, 0.21), c0.Main, Neon, 0.28, 0.20, -1.16, "Main")
-	GunPart("FrontAccent", Vector3.new(0.04, 0.10, 0.26), c0.Main, Neon, 0.26, 0.20, -1.44, "Main")
+
+	for _, side in ipairs({1, -1}) do
+		GunPart("GripEnergyLine_" .. side, Vector3.new(0.04, 0.48, 0.06), c0.Main, Neon, 0.17 * side, -0.26, -0.30, "Main", nil, CFrame.Angles(math.rad(-12), 0, 0))
+		GunPart("SideArmorPanel_" .. side, Vector3.new(0.04, 0.22, 0.66), Dark, Metal, 0.25 * side, 0.19, -0.56)
+		GunPart("SideEnergyStrip_" .. side, Vector3.new(0.03, 0.05, 0.74), c0.Main, Neon, 0.27 * side, 0.25, -0.58, "Main")
+		GunPart("ReactorMount_" .. side, Vector3.new(0.07, 0.40, 0.40), Steel, Metal, 0.26 * side, 0.20, -0.80, nil, Enum.PartType.Cylinder, CFrame.Angles(0, 0, math.rad(90)))
+		GunPart("ControllerOuterRing_" .. side, Vector3.new(0.08, 0.35, 0.35), Edge, Metal, 0.32 * side, 0.20, -0.80, nil, Enum.PartType.Cylinder, CFrame.Angles(0, 0, math.rad(90)))
+		GunPart("ControllerEnergyRing_" .. side, Vector3.new(0.10, 0.28, 0.28), c0.Main, Neon, 0.37 * side, 0.20, -0.80, "Main", Enum.PartType.Cylinder, CFrame.Angles(0, 0, math.rad(90)))
+		local core = GunPart("ControllerCore_" .. side, Vector3.new(0.18, 0.18, 0.18), c0.Glow, Neon, 0.43 * side, 0.20, -0.80, "Glow", Enum.PartType.Ball)
+		table.insert(S.ControllerCores, core)
+		GunPart("RearAccent_" .. side, Vector3.new(0.04, 0.09, 0.21), c0.Main, Neon, 0.28 * side, 0.20, -1.16, "Main")
+		GunPart("FrontAccent_" .. side, Vector3.new(0.04, 0.10, 0.26), c0.Main, Neon, 0.26 * side, 0.20, -1.44, "Main")
+	end
+
+	tool.Equipped:Connect(function()
+		if UI.HUD then UI.HUD.Visible = true end
+		Folder:SetAttribute("ControllerEquipped", true)
+		SyncState("ControllerEquipped", {Equipped = true})
+	end)
+
+	tool.Unequipped:Connect(function()
+		ClearRecoilTracking()
+		if UI.HUD then UI.HUD.Visible = false end
+		if UI.MapBackdrop then UI.MapBackdrop.Visible = false end
+		if UI.RiftFrame then UI.RiftFrame.Visible = false end
+		if UI.SettingsFrame then UI.SettingsFrame.Visible = false end
+		Folder:SetAttribute("ControllerEquipped", false)
+		SyncState("ControllerEquipped", {Equipped = false})
+	end)
+
+	tool.Parent = targetBackpack
+	ActiveTool = tool
+	ActiveHandle = handle
 end
 
+-- Build GUI once
 do
 	local c0 = ColorList[1]
 	local SGui = Instance.new("ScreenGui")
@@ -797,18 +873,18 @@ local function NotifyStatus(msg, col)
 	end)
 end
 
-local function PlayGreenStaticOnce()
+local function PlayGreenStaticAfterWarp()
 	UI.StaticOverlay.Visible = true
 	UI.StaticOverlay.BackgroundColor3 = Color3.fromRGB(74, 222, 128)
-	UI.StaticOverlay.BackgroundTransparency = 0.22
+	UI.StaticOverlay.BackgroundTransparency = 0.28
 	for _, bar in ipairs(UI.StaticBars) do
 		bar.Position = UDim2.new(math.random(-14, 14) * 0.01, 0, math.random(0, 96) * 0.01, 0)
-		bar.BackgroundTransparency = math.random(15, 70) * 0.01
+		bar.BackgroundTransparency = math.random(20, 75) * 0.01
 	end
-	TweenService:Create(UI.StaticOverlay, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+	TweenService:Create(UI.StaticOverlay, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
 		BackgroundTransparency = 1
 	}):Play()
-	task.delay(0.26, function()
+	task.delay(0.24, function()
 		if UI.StaticOverlay then UI.StaticOverlay.Visible = false end
 	end)
 end
@@ -824,6 +900,7 @@ local function ClosePortalAnimated(idx)
 	Folder:SetAttribute("Portal" .. tostring(idx) .. "Pos", nil)
 	UpdateClearLabel()
 	if not p or not p.Model or not p.Model.Parent then return end
+	PlaySoundCue("close", p.Model)
 	local model = p.Model
 	local surf = model:FindFirstChild("PortalSurface")
 	local trig = model:FindFirstChild("PortalTrigger")
@@ -832,11 +909,11 @@ local function ClosePortalAnimated(idx)
 		for _, obj in ipairs(surf:GetDescendants()) do
 			if obj:IsA("ParticleEmitter") or obj:IsA("SurfaceGui") then obj.Enabled = false end
 		end
-		TweenService:Create(surf, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+		TweenService:Create(surf, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
 			Size = Vector3.new(0.05, 0.05, 0.06)
 		}):Play()
 	end
-	task.delay(0.30, function()
+	task.delay(0.26, function()
 		if model and model.Parent then model:Destroy() end
 	end)
 end
@@ -862,7 +939,9 @@ end
 
 local function ApplyTheme()
 	local c = ColorList[S.ColorIdx]
-	for _, item in ipairs(S.DeviceGlowParts) do item.Part.Color = c[item.Role] end
+	for _, item in ipairs(S.DeviceGlowParts) do
+		if item.Part and item.Part.Parent then item.Part.Color = c[item.Role] end
+	end
 	UI.RingStroke.Color = c.Main
 	UI.CenterDot.BackgroundColor3 = c.Glow
 	UI.TTop.BackgroundColor3 = c.Main
@@ -978,6 +1057,15 @@ local function SetPortalOpenState(entry, isOpen)
 			elseif obj:IsA("SurfaceGui") then
 				obj.Enabled = isOpen
 			end
+		end
+		if isOpen then
+			TweenService:Create(surf, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+				Size = Vector3.new(7.6, 7.6, 0.05)
+			}):Play()
+		else
+			TweenService:Create(surf, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+				Size = Vector3.new(0.2, 0.2, 0.05)
+			}):Play()
 		end
 	end
 	entry.IsOpen = isOpen
@@ -1256,66 +1344,6 @@ local function SpawnPortalEntryBurst(pos, col)
 	end)
 end
 
-local function PlayMolecularWarpAnimation(char, hrp, col, duration)
-	local totalTime = duration or 0.40
-	local fragments = {}
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" and part.Transparency < 1 then
-			table.insert(fragments, {Part = part, Trans = part.Transparency, Color = part.Color, Mat = part.Material})
-			TweenService:Create(part, TweenInfo.new(totalTime * 0.75, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
-				Color = col and col.Main or Color3.fromRGB(74, 222, 128),
-				Material = Enum.Material.Neon,
-				Transparency = 0.85
-			}):Play()
-		end
-	end
-
-	local swirlPart = Instance.new("Part")
-	swirlPart.Name = "MolecularRiftEffect"
-	swirlPart.Shape = Enum.PartType.Ball
-	swirlPart.Material = Enum.Material.Neon
-	swirlPart.Color = col and col.Main or Color3.fromRGB(74, 222, 128)
-	swirlPart.Transparency = 0.35
-	swirlPart.Size = Vector3.new(1.2, 1.2, 1.2)
-	swirlPart.CanCollide = false
-	swirlPart.CanTouch = false
-	swirlPart.CanQuery = false
-	swirlPart.Anchored = true
-	swirlPart.CFrame = hrp.CFrame
-	swirlPart.Parent = Folder
-
-	local warpEmitter = Instance.new("ParticleEmitter")
-	warpEmitter.Color = ColorSequence.new(col and col.Glow or Color3.fromRGB(220, 255, 230), col and col.Main or Color3.fromRGB(74, 222, 128))
-	warpEmitter.LightEmission = 1
-	warpEmitter.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.55), NumberSequenceKeypoint.new(1, 0)})
-	warpEmitter.Transparency = NumberSequence.new(0, 1)
-	warpEmitter.Lifetime = NumberRange.new(0.2, 0.4)
-	warpEmitter.Rate = 60
-	warpEmitter.Speed = NumberRange.new(6, 18)
-	warpEmitter.SpreadAngle = Vector2.new(180, 180)
-	warpEmitter.Parent = swirlPart
-
-	TweenService:Create(swirlPart, TweenInfo.new(totalTime * 0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-		Size = Vector3.new(7.2, 7.2, 7.2),
-		Transparency = 0.75
-	}):Play()
-
-	task.wait(totalTime)
-
-	warpEmitter.Enabled = false
-	task.delay(0.35, function()
-		if swirlPart and swirlPart.Parent then swirlPart:Destroy() end
-	end)
-
-	for _, item in ipairs(fragments) do
-		if item.Part and item.Part.Parent then
-			item.Part.Color = item.Color
-			item.Part.Material = item.Mat
-			item.Part.Transparency = item.Trans
-		end
-	end
-end
-
 local function ResetFailedTeleport()
 	S.PendingTeleportPlaceId = nil
 	S.PendingTeleportServerId = nil
@@ -1325,26 +1353,7 @@ local function ResetFailedTeleport()
 	S.TargetRiftEnabled = false
 	S.NextSlot = 1
 	S.IsWarping = false
-
-	local char = LP.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if hrp then
-		hrp.Anchored = false
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		hrp.AssemblyAngularVelocity = Vector3.zero
-	end
-	if hum then
-		hum.AutoRotate = true
-		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-	end
-	if char then
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" and part.Transparency > 0.8 then
-				part.Transparency = 0
-			end
-		end
-	end
+	S.PortalCooldowns = {}
 
 	ClosePortalAnimated(1)
 	ClosePortalAnimated(2)
@@ -1354,28 +1363,26 @@ end
 
 local function JumpIntoPortal(entryPortal, partnerPortal)
 	if S.IsWarping then return end
-	if S.TargetRiftEnabled and not IsPlayerInCurrentMap(S.WatchedUsername) then
-		NotifyStatus("เลือกเป้าหมายก่อน หรือรอผู้เล่นอยู่ในแมพ", Color3.fromRGB(226, 232, 240))
-		return
-	end
 	local char = LP.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum then return end
+	if not hrp or not hum or hum.Health <= 0 then return end
 
 	S.IsWarping = true
-	S.PortalCooldowns[entryPortal] = os.clock() + 1.8
-	if partnerPortal then S.PortalCooldowns[partnerPortal] = os.clock() + 1.8 end
+	S.PortalCooldowns = {}
+	local now = os.clock()
+	if entryPortal then S.PortalCooldowns[entryPortal] = now + 0.65 end
+	if partnerPortal then S.PortalCooldowns[partnerPortal] = now + 0.65 end
 
 	local c = ColorList[S.ColorIdx]
 	SpawnPortalEntryBurst(entryPortal.Pos, c)
-	PlayGreenStaticOnce()
-	PlayMolecularWarpAnimation(char, hrp, c, 0.40)
+	PlaySoundCue("warp", hrp)
 
 	if S.PendingTeleportPlaceId then
 		local targetPlace = S.PendingTeleportPlaceId
 		local targetServer = S.PendingTeleportServerId
-		NotifyStatus("ผ่านประตูแล้ว กำลังเชื่อมต่อปลายทาง...", Color3.fromRGB(74, 222, 128))
+		PlayGreenStaticAfterWarp()
+		NotifyStatus("เข้าประตูแล้ว กำลังเชื่อมต่อปลายทาง...", Color3.fromRGB(74, 222, 128))
 		local remote = ReplicatedStorage:FindFirstChild("PortalTeleportRemote")
 		local ok = false
 		if remote and remote:IsA("RemoteEvent") then
@@ -1394,34 +1401,38 @@ local function JumpIntoPortal(entryPortal, partnerPortal)
 		if not ok then
 			ResetFailedTeleport()
 		else
-			task.delay(6, function()
+			task.delay(5, function()
 				if S.IsWarping then ResetFailedTeleport() end
 			end)
 		end
 		return
 	end
 
-	if not partnerPortal or not partnerPortal.Pos then
-		S.IsWarping = false
-		return
+	local exitPos = hrp.Position + hrp.CFrame.LookVector * 6
+	local lookDir = hrp.CFrame.LookVector
+	if partnerPortal and partnerPortal.Pos then
+		exitPos = partnerPortal.Pos + (partnerPortal.Normal * 3.8) + Vector3.new(0, 2.2, 0)
+		local nLook = Vector3.new(partnerPortal.Normal.X, 0, partnerPortal.Normal.Z)
+		if nLook.Magnitude > 0.05 then lookDir = nLook.Unit end
+	elseif S.TargetRiftEnabled and S.WatchedUsername ~= "" then
+		local matched = IsPlayerInCurrentMap(S.WatchedUsername)
+		if matched and matched.Character and matched.Character:FindFirstChild("HumanoidRootPart") then
+			exitPos = matched.Character.HumanoidRootPart.Position + Vector3.new(0, 2.5, 0)
+		end
 	end
 
-	local exitPos = partnerPortal.Pos + (partnerPortal.Normal * 3.8) + Vector3.new(0, 2.4, 0)
-	local look = Vector3.new(partnerPortal.Normal.X, 0, partnerPortal.Normal.Z)
-	if look.Magnitude < 0.05 then look = Vector3.new(hrp.CFrame.LookVector.X, 0, hrp.CFrame.LookVector.Z) end
-	if look.Magnitude < 0.05 then look = Vector3.new(0, 0, -1) end
-
-	SpawnPortalEntryBurst(exitPos, c)
-	hrp.CFrame = CFrame.lookAt(exitPos, exitPos + look.Unit)
+	-- Enter destination immediately first, then trigger green static overlay right after
+	hrp.CFrame = CFrame.lookAt(exitPos, exitPos + Vector3.new(lookDir.X, 0, lookDir.Z).Unit)
 	hrp.AssemblyLinearVelocity = Vector3.zero
 	hrp.AssemblyAngularVelocity = Vector3.zero
 	hum:ChangeState(Enum.HumanoidStateType.Running)
+	SpawnPortalEntryBurst(exitPos, c)
+	PlayGreenStaticAfterWarp()
 	SyncState("Warped", {Dest = exitPos})
 
-	task.delay(0.70, function()
+	task.delay(0.35, function()
 		S.IsWarping = false
-		S.PortalCooldowns[entryPortal] = os.clock() + 0.35
-		if partnerPortal then S.PortalCooldowns[partnerPortal] = os.clock() + 0.35 end
+		S.PortalCooldowns = {}
 	end)
 end
 
@@ -1434,6 +1445,7 @@ local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
 	model.Name = "FlatPortal_" .. tostring(slotIdx)
 	model.Parent = Folder
 	Folder:SetAttribute("Portal" .. tostring(slotIdx) .. "Pos", tostring(pos))
+	PlaySoundCue("open", model)
 
 	local zVec = -normal
 	local xVec = upRef:Cross(zVec).Unit
@@ -1442,7 +1454,7 @@ local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
 
 	local guiPlate = Instance.new("Part")
 	guiPlate.Name = "PortalSurface"
-	guiPlate.Size = Vector3.new(0.1, 0.1, 0.05)
+	guiPlate.Size = Vector3.new(0.25, 0.25, 0.05)
 	guiPlate.Transparency = 1
 	guiPlate.Anchored = true
 	guiPlate.CanCollide = false
@@ -1572,7 +1584,7 @@ local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
 	local trigger = Instance.new("Part")
 	trigger.Name = "PortalTrigger"
 	trigger.Shape = Enum.PartType.Cylinder
-	trigger.Size = Vector3.new(3.6, 7.6, 7.6)
+	trigger.Size = Vector3.new(3.8, 8.0, 8.0)
 	trigger.Transparency = 1
 	trigger.Anchored = true
 	trigger.CanCollide = false
@@ -1581,7 +1593,8 @@ local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
 	trigger.CFrame = CFrame.fromMatrix(pos + (normal * 0.65), normal, yAxis, zAxis)
 	trigger.Parent = model
 
-	TweenService:Create(guiPlate, TweenInfo.new(0.36, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+	-- Opening pop animation
+	TweenService:Create(guiPlate, TweenInfo.new(0.32, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 		Size = Vector3.new(7.6, 7.6, 0.05)
 	}):Play()
 
@@ -1606,13 +1619,10 @@ local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
 
 	trigger.Touched:Connect(function(hit)
 		if S.IsWarping or trigger:GetAttribute("GateReady") == false then return end
-		if os.clock() < (S.PortalCooldowns[entry] or 0) then return end
 		if hit and LP.Character and hit:IsDescendantOf(LP.Character) then
 			local otherIdx = (slotIdx == 1) and 2 or 1
 			local partner = S.Portals[otherIdx]
-			if (partner and partner.Model and partner.Model.Parent) or S.PendingTeleportPlaceId then
-				JumpIntoPortal(entry, partner)
-			end
+			JumpIntoPortal(entry, partner)
 		end
 	end)
 
@@ -1640,22 +1650,13 @@ local function ApplyIllusionTransform(motor, offsetCF)
 	motor.Transform = finalCF
 end
 
-local function ClearRecoilTracking()
-	for motor, lastO in pairs(S.LastMotorOffset) do
-		if motor and motor.Parent and S.LastMotorWritten[motor] and CFrameClose(motor.Transform, S.LastMotorWritten[motor]) then
-			motor.Transform = motor.Transform * lastO:Inverse()
-		end
-	end
-	S.LastMotorOffset = {}
-	S.LastMotorWritten = {}
-end
-
 local function RefreshSettingsPanel()
 	UI.DevicePulseToggle.Text = "เอฟเฟกต์อุปกรณ์: " .. (S.ControllerPulseEnabled and "เปิด" or "ปิด")
 	UI.EffectsToggle.Text = "อนุภาคประตูมิติ: " .. (S.PortalEffectsEnabled and "เปิด" or "ปิด")
 	UI.TerrainToggle.Text = "สแกนพื้นผิวแผนที่: " .. (S.MapTerrainEnabled and "เปิด" or "ปิด")
 end
 
+-- Event Wiring
 UI.ColorBtn.MouseButton1Click:Connect(function()
 	S.ColorIdx = (S.ColorIdx % #ColorList) + 1
 	ApplyTheme()
@@ -1959,7 +1960,7 @@ end
 
 simSignal:Connect(function()
 	local char = LP.Character
-	if not char or Tool.Parent ~= char then
+	if not char or not ActiveTool or ActiveTool.Parent ~= char then
 		if next(S.LastMotorOffset) then ClearRecoilTracking() end
 		return
 	end
@@ -2000,7 +2001,8 @@ RunService.Heartbeat:Connect(function()
 	if S.IsWarping then return end
 	local char = LP.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return end
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then return end
 	local now = os.clock()
 
 	for slotIdx = 1, 2 do
@@ -2009,13 +2011,11 @@ RunService.Heartbeat:Connect(function()
 			local delta = hrp.Position - entry.Pos
 			local alongNormal = delta:Dot(entry.Normal)
 			local radial = (delta - entry.Normal * alongNormal).Magnitude
-			if radial <= 3.6 and alongNormal >= -1.8 and alongNormal <= 4.2 then
+			if radial <= 3.9 and alongNormal >= -2.0 and alongNormal <= 4.5 then
 				local otherIdx = (slotIdx == 1) and 2 or 1
 				local partner = S.Portals[otherIdx]
-				if (partner and partner.Model and partner.Model.Parent) or S.PendingTeleportPlaceId then
-					JumpIntoPortal(entry, partner)
-					break
-				end
+				JumpIntoPortal(entry, partner)
+				break
 			end
 		end
 	end
@@ -2061,7 +2061,7 @@ end)
 
 UI.PortalActionBtn.MouseButton1Click:Connect(function()
 	if os.clock() < S.NextActivationAt then return end
-	S.NextActivationAt = os.clock() + 0.28
+	S.NextActivationAt = os.clock() + 0.24
 	local char = LP.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local cam = workspace.CurrentCamera
@@ -2069,15 +2069,20 @@ UI.PortalActionBtn.MouseButton1Click:Connect(function()
 
 	local c = ColorList[S.ColorIdx]
 	S.RecoilStartTime = os.clock()
+	PlaySoundCue("shoot", ActiveHandle or hrp)
 
-	if S.ControllerPulseEnabled and UI.ControllerCore and UI.ControllerCore.Parent then
-		local size = Vector3.new(0.18, 0.18, 0.18)
-		local up = TweenService:Create(UI.ControllerCore, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = size * 1.28})
-		local down = TweenService:Create(UI.ControllerCore, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Size = size})
-		up:Play()
-		up.Completed:Connect(function()
-			if UI.ControllerCore and UI.ControllerCore.Parent then down:Play() end
-		end)
+	if S.ControllerPulseEnabled then
+		for _, core in ipairs(S.ControllerCores) do
+			if core and core.Parent then
+				local size = Vector3.new(0.18, 0.18, 0.18)
+				local up = TweenService:Create(core, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = size * 1.32})
+				local down = TweenService:Create(core, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Size = size})
+				up:Play()
+				up.Completed:Connect(function()
+					if core and core.Parent then down:Play() end
+				end)
+			end
+		end
 	end
 
 	local rayOrigin = cam.CFrame.Position
@@ -2093,42 +2098,42 @@ UI.PortalActionBtn.MouseButton1Click:Connect(function()
 		return
 	end
 
-	local muzzlePos = Handle.Position + Handle.CFrame.LookVector * 1.68
+	local originPos = (ActiveHandle and ActiveHandle.Parent) and (ActiveHandle.Position + ActiveHandle.CFrame.LookVector * 1.68) or (hrp.Position + cam.CFrame.LookVector * 2.5)
 	local shot = Instance.new("Part")
 	shot.Name = "PortalEnergyProjectile"
 	shot.Shape = Enum.PartType.Ball
-	shot.Size = Vector3.new(0.24, 0.24, 0.24)
+	shot.Size = Vector3.new(0.28, 0.28, 0.28)
 	shot.Material = Enum.Material.Neon
 	shot.Color = c.Main
 	shot.CanCollide = false
 	shot.CanTouch = false
 	shot.CanQuery = false
 	shot.Anchored = true
-	shot.CFrame = CFrame.new(muzzlePos)
+	shot.CFrame = CFrame.new(originPos)
 	shot.Parent = Folder
 
 	local light = Instance.new("PointLight")
 	light.Color = c.Main
-	light.Brightness = 2
-	light.Range = 8
+	light.Brightness = 2.4
+	light.Range = 9
 	light.Parent = shot
 
 	local a0 = Instance.new("Attachment")
-	a0.Position = Vector3.new(0, 0.1, 0)
+	a0.Position = Vector3.new(0, 0.12, 0)
 	a0.Parent = shot
 	local a1 = Instance.new("Attachment")
-	a1.Position = Vector3.new(0, -0.1, 0)
+	a1.Position = Vector3.new(0, -0.12, 0)
 	a1.Parent = shot
 
 	local trail = Instance.new("Trail")
 	trail.Attachment0 = a0
 	trail.Attachment1 = a1
 	trail.Color = ColorSequence.new(c.Glow, c.Main)
-	trail.Lifetime = 0.16
+	trail.Lifetime = 0.18
 	trail.LightEmission = 1
 	trail.Parent = shot
 
-	local flight = math.clamp((hit.Position - muzzlePos).Magnitude / 1800, 0.06, 0.26)
+	local flight = math.clamp((hit.Position - originPos).Magnitude / 1800, 0.05, 0.22)
 	TweenService:Create(shot, TweenInfo.new(flight, Enum.EasingStyle.Linear), {Position = hit.Position}):Play()
 	task.delay(flight + 0.12, function() if shot and shot.Parent then shot:Destroy() end end)
 
@@ -2174,21 +2179,24 @@ UI.SettingsBtn.MouseButton1Click:Connect(function()
 end)
 RefreshSettingsPanel()
 
-Tool.Equipped:Connect(function()
-	UI.HUD.Visible = true
-	Folder:SetAttribute("ControllerEquipped", true)
-	SyncState("ControllerEquipped", {Equipped = true})
-end)
-
-Tool.Unequipped:Connect(function()
+local function OnCharacterReady(char)
+	S.IsWarping = false
+	S.PortalCooldowns = {}
 	ClearRecoilTracking()
-	UI.HUD.Visible = false
-	UI.MapBackdrop.Visible = false
-	UI.RiftFrame.Visible = false
-	UI.SettingsFrame.Visible = false
-	Folder:SetAttribute("ControllerEquipped", false)
-	SyncState("ControllerEquipped", {Equipped = false})
-end)
+	local bp = LP:WaitForChild("Backpack", 15)
+	if bp then
+		task.defer(function()
+			BuildGunTool(bp)
+			ApplyTheme()
+		end)
+	end
+end
 
-Tool.Parent = LP:WaitForChild("Backpack", 15) or Backpack
+LP.CharacterAdded:Connect(OnCharacterReady)
+if LP.Character then
+	OnCharacterReady(LP.Character)
+else
+	BuildGunTool(Backpack)
+end
+
 NotifyStatus("ติดตั้งปืนประตูมิติแล้ว! กดเลือก PortalController ด้านล่างได้เลย", Color3.fromRGB(74, 222, 128))
