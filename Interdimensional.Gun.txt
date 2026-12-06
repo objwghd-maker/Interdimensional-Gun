@@ -33,6 +33,48 @@ Folder.Name = "PortalControllerFolder"
 Folder:SetAttribute("OwnerUserId", LP.UserId)
 Folder.Parent = workspace
 
+-- ===== Custom Sound (Executor support) =====
+local ShootSoundId = ""
+local SOUND_URL = "https://raw.githubusercontent.com/uhdidejjd-lang/Sound-effects/refs/heads/main/video_20261206_191203.mp3"
+
+local function LoadCustomShootSound()
+	local ok, data = pcall(function()
+		if game.HttpGet then
+			return game:HttpGet(SOUND_URL)
+		end
+		local req = (http_request or request or (syn and syn.request))
+		if req then
+			local res = req({Url = SOUND_URL, Method = "GET"})
+			return res and (res.Body or res.body)
+		end
+		return nil
+	end)
+	if not ok or not data or #data < 200 then
+		warn("[Portal] Failed to download shoot sound")
+		return false
+	end
+	local path = "portal_shoot_sfx.mp3"
+	local wOk = pcall(function()
+		if writefile then writefile(path, data) end
+	end)
+	if not wOk then
+		warn("[Portal] writefile not available")
+		return false
+	end
+	if getcustomasset then
+		local aOk, asset = pcall(getcustomasset, path)
+		if aOk and asset and asset ~= "" then
+			ShootSoundId = asset
+			print("[Portal] Shoot sound loaded via getcustomasset")
+			return true
+		end
+	end
+	warn("[Portal] getcustomasset failed or not available")
+	return false
+end
+
+task.spawn(LoadCustomShootSound)
+
 local function SyncState(eventName, payload)
 	Folder:SetAttribute("LastEvent", eventName)
 	Folder:SetAttribute("LastStamp", os.clock())
@@ -127,23 +169,31 @@ local function PlaySoundCue(kind, parentObj)
 	local targetParent = parentObj or Folder
 	local snd = Instance.new("Sound")
 	snd.RollOffMode = Enum.RollOffMode.Linear
-	snd.RollOffMaxDistance = 65
-	if kind == "shoot" then
-		snd.PlaybackSpeed = 1.45
-		snd.Volume = 0.55
-	elseif kind == "open" then
-		snd.PlaybackSpeed = 1.15
-		snd.Volume = 0.65
+	snd.RollOffMaxDistance = 80
+	snd.Volume = 0.7
+	if kind == "shoot" or kind == "open" then
+		-- ใช้เสียงจากลิงก์ที่โหลดมา (ยิง + เปิดประตู)
+		if ShootSoundId and ShootSoundId ~= "" then
+			snd.SoundId = ShootSoundId
+		end
+		snd.PlaybackSpeed = (kind == "shoot") and 1.35 or 1.05
+		snd.Volume = (kind == "shoot") and 0.75 or 0.85
 	elseif kind == "close" then
-		snd.PlaybackSpeed = 0.72
+		if ShootSoundId and ShootSoundId ~= "" then
+			snd.SoundId = ShootSoundId
+		end
+		snd.PlaybackSpeed = 0.65
 		snd.Volume = 0.55
 	elseif kind == "warp" then
-		snd.PlaybackSpeed = 1.85
-		snd.Volume = 0.75
+		if ShootSoundId and ShootSoundId ~= "" then
+			snd.SoundId = ShootSoundId
+		end
+		snd.PlaybackSpeed = 1.6
+		snd.Volume = 0.9
 	end
 	snd.Parent = targetParent
 	snd:Play()
-	task.delay(1.2, function()
+	task.delay(2.5, function()
 		if snd and snd.Parent then snd:Destroy() end
 	end)
 end
@@ -445,6 +495,28 @@ do
 	S1.Thickness = 2
 	S1.Parent = PortalActionBtn
 	UI.PortalActionBtn = PortalActionBtn
+
+	-- ปุ่มเข้าประตู (แสดงเมื่อเดินใกล้)
+	local EnterPortalBtn = Instance.new("TextButton")
+	EnterPortalBtn.Name = "EnterPortalBtn"
+	EnterPortalBtn.AnchorPoint = Vector2.new(0.5, 1)
+	EnterPortalBtn.Size = UDim2.new(0, 160, 0, 52)
+	EnterPortalBtn.Position = UDim2.new(0.5, 0, 1, -100)
+	EnterPortalBtn.BackgroundColor3 = Color3.fromRGB(22, 163, 74)
+	EnterPortalBtn.Text = "เข้าประตูมิติ"
+	EnterPortalBtn.TextColor3 = Color3.fromRGB(248, 250, 252)
+	EnterPortalBtn.Font = Enum.Font.GothamBlack
+	EnterPortalBtn.TextSize = 16
+	EnterPortalBtn.Visible = false
+	EnterPortalBtn.ZIndex = 55
+	EnterPortalBtn.Parent = HUD
+	Instance.new("UICorner", EnterPortalBtn).CornerRadius = UDim.new(0, 12)
+	local ES = Instance.new("UIStroke")
+	ES.Color = Color3.fromRGB(74, 222, 128)
+	ES.Thickness = 2.5
+	ES.Parent = EnterPortalBtn
+	UI.EnterPortalBtn = EnterPortalBtn
+	UI.NearPortalEntry = nil
 end
 
 do
@@ -1361,6 +1433,41 @@ local function ResetFailedTeleport()
 	NotifyStatus("แมพปลายทางไม่อนุญาตหรือเชื่อมต่อไม่ได้ — คืนสู่สภาพเดิมแล้ว", Color3.fromRGB(248, 113, 113))
 end
 
+local function CreateJetThruster(handPart, colorTheme)
+	if not handPart then return nil end
+	local att = Instance.new("Attachment")
+	att.Name = "JetAtt"
+	att.Position = Vector3.new(0, -0.4, 0)
+	att.Parent = handPart
+	local fire = Instance.new("ParticleEmitter")
+	fire.Name = "JetFire"
+	fire.Color = ColorSequence.new(colorTheme.Glow, colorTheme.Main, colorTheme.Core)
+	fire.LightEmission = 1
+	fire.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.55), NumberSequenceKeypoint.new(1, 0)})
+	fire.Transparency = NumberSequence.new(0.05, 1)
+	fire.Lifetime = NumberRange.new(0.25, 0.45)
+	fire.Rate = 60
+	fire.Speed = NumberRange.new(12, 22)
+	fire.SpreadAngle = Vector2.new(18, 18)
+	fire.EmissionDirection = Enum.NormalId.Bottom
+	fire.Parent = att
+	local light = Instance.new("PointLight")
+	light.Color = colorTheme.Main
+	light.Brightness = 2.5
+	light.Range = 10
+	light.Parent = handPart
+	return {Att = att, Fire = fire, Light = light}
+end
+
+local function CleanupJet(fx)
+	if not fx then return end
+	if fx.Fire then fx.Fire.Enabled = false end
+	task.delay(0.4, function()
+		if fx.Att and fx.Att.Parent then fx.Att:Destroy() end
+		if fx.Light and fx.Light.Parent then fx.Light:Destroy() end
+	end)
+end
+
 local function JumpIntoPortal(entryPortal, partnerPortal)
 	if S.IsWarping then return end
 	local char = LP.Character
@@ -1369,26 +1476,59 @@ local function JumpIntoPortal(entryPortal, partnerPortal)
 	if not hrp or not hum or hum.Health <= 0 then return end
 
 	S.IsWarping = true
+	if UI.EnterPortalBtn then UI.EnterPortalBtn.Visible = false end
+	UI.NearPortalEntry = nil
 	S.PortalCooldowns = {}
 	local now = os.clock()
-	if entryPortal then S.PortalCooldowns[entryPortal] = now + 0.65 end
-	if partnerPortal then S.PortalCooldowns[partnerPortal] = now + 0.65 end
+	if entryPortal then S.PortalCooldowns[entryPortal] = now + 0.9 end
+	if partnerPortal then S.PortalCooldowns[partnerPortal] = now + 0.9 end
 
 	local c = ColorList[S.ColorIdx]
-	SpawnPortalEntryBurst(entryPortal.Pos, c)
 	PlaySoundCue("warp", hrp)
 
+	-- แยกประเภทแนวประตู
+	local n = entryPortal.Normal
+	local isCeiling = n.Y < -0.65
+	local isFloor = n.Y > 0.65
+	local isVertical = math.abs(n.Y) <= 0.65
+
+	local function finishWarp(exitPos, lookDir)
+		SpawnPortalEntryBurst(exitPos, c)
+		PlayGreenStaticAfterWarp()
+		hrp.CFrame = CFrame.lookAt(exitPos, exitPos + Vector3.new(lookDir.X, 0, lookDir.Z).Unit)
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+		hum:ChangeState(Enum.HumanoidStateType.Running)
+		SyncState("Warped", {Dest = exitPos})
+		task.delay(0.4, function()
+			S.IsWarping = false
+			S.PortalCooldowns = {}
+		end)
+	end
+
+	local exitPos = hrp.Position + hrp.CFrame.LookVector * 6
+	local lookDir = hrp.CFrame.LookVector
+	if partnerPortal and partnerPortal.Pos then
+		exitPos = partnerPortal.Pos + (partnerPortal.Normal * 3.8) + Vector3.new(0, 2.2, 0)
+		local nLook = Vector3.new(partnerPortal.Normal.X, 0, partnerPortal.Normal.Z)
+		if nLook.Magnitude > 0.05 then lookDir = nLook.Unit end
+	elseif S.TargetRiftEnabled and S.WatchedUsername ~= "" then
+		local matched = IsPlayerInCurrentMap(S.WatchedUsername)
+		if matched and matched.Character and matched.Character:FindFirstChild("HumanoidRootPart") then
+			exitPos = matched.Character.HumanoidRootPart.Position + Vector3.new(0, 2.5, 0)
+		end
+	end
+
 	if S.PendingTeleportPlaceId then
-		local targetPlace = S.PendingTeleportPlaceId
-		local targetServer = S.PendingTeleportServerId
+		SpawnPortalEntryBurst(entryPortal.Pos, c)
 		PlayGreenStaticAfterWarp()
 		NotifyStatus("เข้าประตูแล้ว กำลังเชื่อมต่อปลายทาง...", Color3.fromRGB(74, 222, 128))
+		local targetPlace = S.PendingTeleportPlaceId
+		local targetServer = S.PendingTeleportServerId
 		local remote = ReplicatedStorage:FindFirstChild("PortalTeleportRemote")
 		local ok = false
 		if remote and remote:IsA("RemoteEvent") then
-			ok = pcall(function()
-				remote:FireServer(targetPlace, targetServer)
-			end)
+			ok = pcall(function() remote:FireServer(targetPlace, targetServer) end)
 		else
 			ok = pcall(function()
 				if targetServer and targetServer ~= "" then
@@ -1408,32 +1548,66 @@ local function JumpIntoPortal(entryPortal, partnerPortal)
 		return
 	end
 
-	local exitPos = hrp.Position + hrp.CFrame.LookVector * 6
-	local lookDir = hrp.CFrame.LookVector
-	if partnerPortal and partnerPortal.Pos then
-		exitPos = partnerPortal.Pos + (partnerPortal.Normal * 3.8) + Vector3.new(0, 2.2, 0)
-		local nLook = Vector3.new(partnerPortal.Normal.X, 0, partnerPortal.Normal.Z)
-		if nLook.Magnitude > 0.05 then lookDir = nLook.Unit end
-	elseif S.TargetRiftEnabled and S.WatchedUsername ~= "" then
-		local matched = IsPlayerInCurrentMap(S.WatchedUsername)
-		if matched and matched.Character and matched.Character:FindFirstChild("HumanoidRootPart") then
-			exitPos = matched.Character.HumanoidRootPart.Position + Vector3.new(0, 2.5, 0)
+	-- ===== แอนิเมชันตามแนวประตู =====
+	if isCeiling then
+		-- ติดเพดาน: รอ → ใส่เจ็ต 2 มือ → พุ่งขึ้น
+		NotifyStatus("เปิดเจ็ตไดรฟ์...", c.Main)
+		hum.WalkSpeed = 0
+		hum.JumpPower = 0
+		task.wait(0.35)
+		local leftHand = char:FindFirstChild("LeftHand") or char:FindFirstChild("Left Arm")
+		local rightHand = char:FindFirstChild("RightHand") or char:FindFirstChild("Right Arm")
+		local fxL = CreateJetThruster(leftHand, c)
+		local fxR = CreateJetThruster(rightHand, c)
+		SpawnPortalEntryBurst(entryPortal.Pos, c)
+		-- พุ่งขึ้นไปหาประตู
+		local start = hrp.Position
+		local target = entryPortal.Pos + entryPortal.Normal * 1.2
+		local t0 = os.clock()
+		local dur = 0.55
+		while os.clock() - t0 < dur do
+			local a = math.clamp((os.clock() - t0) / dur, 0, 1)
+			a = a * a
+			hrp.CFrame = CFrame.new(start:Lerp(target, a))
+			hrp.AssemblyLinearVelocity = Vector3.new(0, 28, 0)
+			RunService.Heartbeat:Wait()
 		end
+		CleanupJet(fxL)
+		CleanupJet(fxR)
+		hum.WalkSpeed = 16
+		hum.JumpPower = 50
+		finishWarp(exitPos, lookDir)
+	elseif isFloor or (isVertical == false and n.Y > 0) then
+		-- แนวนอน / พื้น: กระโดดลง
+		NotifyStatus("กระโดดเข้าประตู...", c.Main)
+		SpawnPortalEntryBurst(entryPortal.Pos, c)
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		local start = hrp.Position
+		local target = entryPortal.Pos + Vector3.new(0, 0.5, 0)
+		local t0 = os.clock()
+		local dur = 0.38
+		while os.clock() - t0 < dur do
+			local a = math.clamp((os.clock() - t0) / dur, 0, 1)
+			hrp.CFrame = CFrame.new(start:Lerp(target, a * a))
+			RunService.Heartbeat:Wait()
+		end
+		finishWarp(exitPos, lookDir)
+	else
+		-- แนวตั้ง (ผนัง): เดินเข้าไป
+		NotifyStatus("เดินเข้าประตูมิติ...", c.Main)
+		SpawnPortalEntryBurst(entryPortal.Pos, c)
+		local start = hrp.Position
+		local target = entryPortal.Pos + entryPortal.Normal * 0.8
+		local t0 = os.clock()
+		local dur = 0.42
+		while os.clock() - t0 < dur do
+			local a = math.clamp((os.clock() - t0) / dur, 0, 1)
+			local pos = start:Lerp(target, a)
+			hrp.CFrame = CFrame.lookAt(pos, pos + entryPortal.Normal)
+			RunService.Heartbeat:Wait()
+		end
+		finishWarp(exitPos, lookDir)
 	end
-
-	-- Enter destination immediately first, then trigger green static overlay right after
-	hrp.CFrame = CFrame.lookAt(exitPos, exitPos + Vector3.new(lookDir.X, 0, lookDir.Z).Unit)
-	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.AssemblyAngularVelocity = Vector3.zero
-	hum:ChangeState(Enum.HumanoidStateType.Running)
-	SpawnPortalEntryBurst(exitPos, c)
-	PlayGreenStaticAfterWarp()
-	SyncState("Warped", {Dest = exitPos})
-
-	task.delay(0.35, function()
-		S.IsWarping = false
-		S.PortalCooldowns = {}
-	end)
 end
 
 local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
@@ -1617,14 +1791,8 @@ local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
 	UpdateClearLabel()
 	SyncState("PortalSpawned", {Slot = slotIdx, Pos = pos, Normal = normal, Color = colorTheme.Name})
 
-	trigger.Touched:Connect(function(hit)
-		if S.IsWarping or trigger:GetAttribute("GateReady") == false then return end
-		if hit and LP.Character and hit:IsDescendantOf(LP.Character) then
-			local otherIdx = (slotIdx == 1) and 2 or 1
-			local partner = S.Portals[otherIdx]
-			JumpIntoPortal(entry, partner)
-		end
-	end)
+	-- ไม่เข้าประตูอัตโนมัติแล้ว ใช้ปุ่มกดแทน
+	trigger.Touched:Connect(function() end)
 
 	return entry
 end
@@ -1699,7 +1867,7 @@ UI.MarkServerBtn.MouseButton1Click:Connect(function()
 	S.TempWorldPin = nil
 	S.NextSlot = 1
 	UI.RiftFrame.Visible = false
-	NotifyStatus("ล็อกปลายทางข้ามแมพแล้ว กดยิงเปิดประตูแล้วเดินเข้าเพื่อวาร์ป", Color3.fromRGB(74, 222, 128))
+	NotifyStatus("ล็อกปลายทางข้ามแมพแล้ว กดยิงเปิดประตู แล้วกดปุ่มเข้าประตูเพื่อวาร์ป", Color3.fromRGB(74, 222, 128))
 end)
 
 UI.PlaceBox:GetPropertyChangedSignal("Text"):Connect(function()
@@ -1918,7 +2086,7 @@ UI.ConfirmBtn.MouseButton1Click:Connect(function()
 	UI.MapBackdrop.Visible = false
 	CreatePortalAtSurface(1, pinPos, pinNorm, ColorList[S.ColorIdx])
 	S.NextSlot = 2
-	NotifyStatus("เปิดประตูจุดที่ 1 แล้ว กดยิงเพื่อวางบานที่ 2 แล้วเดินเข้าวาร์ปได้เลย", Color3.fromRGB(74, 222, 128))
+	NotifyStatus("เปิดประตูจุดที่ 1 แล้ว กดยิงเพื่อวางบานที่ 2 แล้วกดปุ่มเข้าประตู", Color3.fromRGB(74, 222, 128))
 end)
 
 UI.TpPlayerBtn.MouseButton1Click:Connect(function()
@@ -1998,12 +2166,22 @@ simSignal:Connect(function()
 end)
 
 RunService.Heartbeat:Connect(function()
-	if S.IsWarping then return end
+	if S.IsWarping then
+		if UI.EnterPortalBtn then UI.EnterPortalBtn.Visible = false end
+		UI.NearPortalEntry = nil
+		return
+	end
 	local char = LP.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum or hum.Health <= 0 then return end
+	if not hrp or not hum or hum.Health <= 0 then
+		if UI.EnterPortalBtn then UI.EnterPortalBtn.Visible = false end
+		UI.NearPortalEntry = nil
+		return
+	end
 	local now = os.clock()
+	local nearest = nil
+	local nearestDist = 999
 
 	for slotIdx = 1, 2 do
 		local entry = S.Portals[slotIdx]
@@ -2011,13 +2189,26 @@ RunService.Heartbeat:Connect(function()
 			local delta = hrp.Position - entry.Pos
 			local alongNormal = delta:Dot(entry.Normal)
 			local radial = (delta - entry.Normal * alongNormal).Magnitude
-			if radial <= 3.9 and alongNormal >= -2.0 and alongNormal <= 4.5 then
-				local otherIdx = (slotIdx == 1) and 2 or 1
-				local partner = S.Portals[otherIdx]
-				JumpIntoPortal(entry, partner)
-				break
+			if radial <= 4.2 and alongNormal >= -2.2 and alongNormal <= 5.0 then
+				local d = delta.Magnitude
+				if d < nearestDist then
+					nearestDist = d
+					nearest = entry
+				end
 			end
 		end
+	end
+
+	if nearest then
+		UI.NearPortalEntry = nearest
+		if UI.EnterPortalBtn then
+			UI.EnterPortalBtn.Visible = true
+			local c = ColorList[S.ColorIdx]
+			UI.EnterPortalBtn.BackgroundColor3 = c.Core
+		end
+	else
+		UI.NearPortalEntry = nil
+		if UI.EnterPortalBtn then UI.EnterPortalBtn.Visible = false end
 	end
 end)
 
@@ -2133,20 +2324,39 @@ UI.PortalActionBtn.MouseButton1Click:Connect(function()
 	trail.LightEmission = 1
 	trail.Parent = shot
 
-	local flight = math.clamp((hit.Position - originPos).Magnitude / 1800, 0.05, 0.22)
+	local flight = math.clamp((hit.Position - originPos).Magnitude / 1800, 0.05, 0.28)
 	TweenService:Create(shot, TweenInfo.new(flight, Enum.EasingStyle.Linear), {Position = hit.Position}):Play()
-	task.delay(flight + 0.12, function() if shot and shot.Parent then shot:Destroy() end end)
 
-	if S.NextSlot == 1 then
-		CreatePortalAtSurface(1, hit.Position, hit.Normal, c)
-		S.NextSlot = 2
-		NotifyStatus(S.PendingTeleportPlaceId and "เปิดประตูข้ามแมพแล้ว เดินเข้าเพื่อวาร์ป" or "สร้างประตู 1 แล้ว ยิงอีกครั้งเพื่อสร้างประตู 2", Color3.fromRGB(74, 222, 128))
-	else
-		CreatePortalAtSurface(2, hit.Position, hit.Normal, c)
-		S.NextSlot = 1
-		NotifyStatus("สร้างประตู 2 แล้ว ประตูทั้งคู่พร้อมวาร์ป", Color3.fromRGB(74, 222, 128))
-	end
+	-- รอให้กระสุนตกถึงพื้นก่อน แล้วค่อยเปิดประตู + เล่นเสียงเปิด
+	task.delay(flight, function()
+		if shot and shot.Parent then shot:Destroy() end
+		PlaySoundCue("open", Folder)
+		if S.NextSlot == 1 then
+			CreatePortalAtSurface(1, hit.Position, hit.Normal, c)
+			S.NextSlot = 2
+			NotifyStatus(S.PendingTeleportPlaceId and "เปิดประตูข้ามแมพแล้ว กดปุ่มเข้าประตูเพื่อวาร์ป" or "สร้างประตู 1 แล้ว ยิงอีกครั้งเพื่อสร้างประตู 2", Color3.fromRGB(74, 222, 128))
+		else
+			CreatePortalAtSurface(2, hit.Position, hit.Normal, c)
+			S.NextSlot = 1
+			NotifyStatus("สร้างประตู 2 แล้ว เดินใกล้แล้วกดปุ่มเข้าประตู", Color3.fromRGB(74, 222, 128))
+		end
+	end)
 end)
+
+-- ปุ่มกดเข้าประตูเอง
+if UI.EnterPortalBtn then
+	UI.EnterPortalBtn.MouseButton1Click:Connect(function()
+		if S.IsWarping then return end
+		local entry = UI.NearPortalEntry
+		if not entry or not entry.Model or not entry.Model.Parent then
+			NotifyStatus("ไม่มีประตูใกล้ๆ", Color3.fromRGB(248, 191, 36))
+			return
+		end
+		local otherIdx = (entry.Slot == 1) and 2 or 1
+		local partner = S.Portals[otherIdx]
+		JumpIntoPortal(entry, partner)
+	end)
+end
 
 UI.DevicePulseToggle.MouseButton1Click:Connect(function()
 	S.ControllerPulseEnabled = not S.ControllerPulseEnabled
