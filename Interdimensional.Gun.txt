@@ -496,7 +496,7 @@ do
 	S1.Parent = PortalActionBtn
 	UI.PortalActionBtn = PortalActionBtn
 
-	-- ปุ่มเข้าประตู (แสดงเมื่อเดินใกล้)
+	-- ปุ่มเข้าประตู (แสดงเมื่อเดินใกล้) — อยู่นอก HUD เพื่อให้กดได้แม้ไม่ได้ถือปืน
 	local EnterPortalBtn = Instance.new("TextButton")
 	EnterPortalBtn.Name = "EnterPortalBtn"
 	EnterPortalBtn.AnchorPoint = Vector2.new(0.5, 1)
@@ -508,8 +508,8 @@ do
 	EnterPortalBtn.Font = Enum.Font.GothamBlack
 	EnterPortalBtn.TextSize = 16
 	EnterPortalBtn.Visible = false
-	EnterPortalBtn.ZIndex = 55
-	EnterPortalBtn.Parent = HUD
+	EnterPortalBtn.ZIndex = 80
+	EnterPortalBtn.Parent = SGui  -- ติด ScreenGui โดยตรง ไม่ขึ้นกับถือปืน
 	Instance.new("UICorner", EnterPortalBtn).CornerRadius = UDim.new(0, 12)
 	local ES = Instance.new("UIStroke")
 	ES.Color = Color3.fromRGB(74, 222, 128)
@@ -976,16 +976,49 @@ local function ClosePortalAnimated(idx)
 	local model = p.Model
 	local surf = model:FindFirstChild("PortalSurface")
 	local trig = model:FindFirstChild("PortalTrigger")
-	if trig then trig:Destroy() end
+	if trig then
+		trig.CanTouch = false
+		trig:SetAttribute("GateReady", false)
+		trig:Destroy()
+	end
 	if surf then
 		for _, obj in ipairs(surf:GetDescendants()) do
-			if obj:IsA("ParticleEmitter") or obj:IsA("SurfaceGui") then obj.Enabled = false end
+			if obj:IsA("ParticleEmitter") then
+				obj.Enabled = false
+				obj.Rate = 0
+			elseif obj:IsA("SurfaceGui") then
+				-- หมุนเร็วขึ้นตอนหุบ
+				for _, layer in ipairs(obj:GetDescendants()) do
+					if layer:IsA("Frame") and layer.Name:find("Swirl") then
+						task.spawn(function()
+							local t0 = os.clock()
+							while layer and layer.Parent and os.clock() - t0 < 0.35 do
+								layer.Rotation = (layer.Rotation + 720 * (os.clock() - t0)) % 360
+								RunService.Heartbeat:Wait()
+							end
+						end)
+					end
+				end
+			end
 		end
-		TweenService:Create(surf, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
-			Size = Vector3.new(0.05, 0.05, 0.06)
-		}):Play()
+		-- อนิเมชันหุบ: หมุน + หด + จาง
+		local closeTween = TweenService:Create(surf, TweenInfo.new(0.38, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+			Size = Vector3.new(0.08, 0.08, 0.04)
+		})
+		closeTween:Play()
+		-- ระเบิดอนุภาคตอนปิด
+		local burst = Instance.new("ParticleEmitter")
+		burst.Color = ColorSequence.new(ColorList[S.ColorIdx].Glow, ColorList[S.ColorIdx].Main)
+		burst.LightEmission = 1
+		burst.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.9), NumberSequenceKeypoint.new(1, 0)})
+		burst.Transparency = NumberSequence.new(0, 1)
+		burst.Lifetime = NumberRange.new(0.3, 0.55)
+		burst.Speed = NumberRange.new(8, 18)
+		burst.SpreadAngle = Vector2.new(180, 180)
+		burst.Parent = surf
+		burst:Emit(22)
 	end
-	task.delay(0.26, function()
+	task.delay(0.42, function()
 		if model and model.Parent then model:Destroy() end
 	end)
 end
@@ -1435,37 +1468,111 @@ end
 
 local function CreateJetThruster(handPart, colorTheme)
 	if not handPart then return nil end
+	-- อุปกรณ์เจ็ตติดมือ (ชิ้นส่วนเล็กๆ ให้เห็นชัด)
+	local jetBody = Instance.new("Part")
+	jetBody.Name = "JetDriveUnit"
+	jetBody.Size = Vector3.new(0.28, 0.55, 0.28)
+	jetBody.Color = Color3.fromRGB(30, 35, 48)
+	jetBody.Material = Enum.Material.Metal
+	jetBody.CanCollide = false
+	jetBody.CanTouch = false
+	jetBody.CanQuery = false
+	jetBody.Massless = true
+	jetBody.CFrame = handPart.CFrame * CFrame.new(0, -0.35, 0)
+	jetBody.Parent = handPart
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = handPart
+	weld.Part1 = jetBody
+	weld.Parent = jetBody
+
+	local nozzle = Instance.new("Part")
+	nozzle.Name = "JetNozzle"
+	nozzle.Shape = Enum.PartType.Cylinder
+	nozzle.Size = Vector3.new(0.22, 0.18, 0.18)
+	nozzle.Color = colorTheme.Main
+	nozzle.Material = Enum.Material.Neon
+	nozzle.CanCollide = false
+	nozzle.Massless = true
+	nozzle.CFrame = jetBody.CFrame * CFrame.new(0, -0.32, 0) * CFrame.Angles(0, 0, math.rad(90))
+	nozzle.Parent = jetBody
+	local nw = Instance.new("WeldConstraint")
+	nw.Part0 = jetBody
+	nw.Part1 = nozzle
+	nw.Parent = nozzle
+
 	local att = Instance.new("Attachment")
 	att.Name = "JetAtt"
-	att.Position = Vector3.new(0, -0.4, 0)
-	att.Parent = handPart
+	att.Position = Vector3.new(0, -0.45, 0)
+	att.Parent = jetBody
+
 	local fire = Instance.new("ParticleEmitter")
 	fire.Name = "JetFire"
-	fire.Color = ColorSequence.new(colorTheme.Glow, colorTheme.Main, colorTheme.Core)
+	fire.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, colorTheme.Glow),
+		ColorSequenceKeypoint.new(0.4, colorTheme.Main),
+		ColorSequenceKeypoint.new(1, colorTheme.Core)
+	})
 	fire.LightEmission = 1
-	fire.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.55), NumberSequenceKeypoint.new(1, 0)})
-	fire.Transparency = NumberSequence.new(0.05, 1)
-	fire.Lifetime = NumberRange.new(0.25, 0.45)
-	fire.Rate = 60
-	fire.Speed = NumberRange.new(12, 22)
-	fire.SpreadAngle = Vector2.new(18, 18)
+	fire.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.7),
+		NumberSequenceKeypoint.new(0.5, 0.45),
+		NumberSequenceKeypoint.new(1, 0)
+	})
+	fire.Transparency = NumberSequence.new(0.02, 1)
+	fire.Lifetime = NumberRange.new(0.2, 0.4)
+	fire.Rate = 90
+	fire.Speed = NumberRange.new(18, 32)
+	fire.SpreadAngle = Vector2.new(12, 12)
 	fire.EmissionDirection = Enum.NormalId.Bottom
 	fire.Parent = att
+
+	local smoke = Instance.new("ParticleEmitter")
+	smoke.Name = "JetSmoke"
+	smoke.Color = ColorSequence.new(Color3.fromRGB(180, 200, 220))
+	smoke.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.3), NumberSequenceKeypoint.new(1, 1.2)})
+	smoke.Transparency = NumberSequence.new(0.4, 1)
+	smoke.Lifetime = NumberRange.new(0.5, 0.9)
+	smoke.Rate = 25
+	smoke.Speed = NumberRange.new(4, 10)
+	smoke.SpreadAngle = Vector2.new(25, 25)
+	smoke.EmissionDirection = Enum.NormalId.Bottom
+	smoke.Parent = att
+
 	local light = Instance.new("PointLight")
 	light.Color = colorTheme.Main
-	light.Brightness = 2.5
-	light.Range = 10
-	light.Parent = handPart
-	return {Att = att, Fire = fire, Light = light}
+	light.Brightness = 3.5
+	light.Range = 14
+	light.Parent = jetBody
+
+	return {Body = jetBody, Att = att, Fire = fire, Smoke = smoke, Light = light}
 end
 
 local function CleanupJet(fx)
 	if not fx then return end
 	if fx.Fire then fx.Fire.Enabled = false end
-	task.delay(0.4, function()
-		if fx.Att and fx.Att.Parent then fx.Att:Destroy() end
-		if fx.Light and fx.Light.Parent then fx.Light:Destroy() end
+	if fx.Smoke then fx.Smoke.Enabled = false end
+	task.delay(0.35, function()
+		if fx.Body and fx.Body.Parent then fx.Body:Destroy() end
 	end)
+end
+
+local function PlayCharAnim(hum, animId, speed)
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if not animator then
+		animator = Instance.new("Animator")
+		animator.Parent = hum
+	end
+	local anim = Instance.new("Animation")
+	anim.AnimationId = "rbxassetid://" .. tostring(animId)
+	local ok, track = pcall(function()
+		return animator:LoadAnimation(anim)
+	end)
+	if ok and track then
+		track.Priority = Enum.AnimationPriority.Action
+		track:Play(0.1, 1, speed or 1.2)
+		return track
+	end
+	return nil
 end
 
 local function JumpIntoPortal(entryPortal, partnerPortal)
@@ -1495,12 +1602,14 @@ local function JumpIntoPortal(entryPortal, partnerPortal)
 	local function finishWarp(exitPos, lookDir)
 		SpawnPortalEntryBurst(exitPos, c)
 		PlayGreenStaticAfterWarp()
-		hrp.CFrame = CFrame.lookAt(exitPos, exitPos + Vector3.new(lookDir.X, 0, lookDir.Z).Unit)
+		local flatLook = Vector3.new(lookDir.X, 0, lookDir.Z)
+		if flatLook.Magnitude < 0.05 then flatLook = Vector3.new(0, 0, -1) end
+		hrp.CFrame = CFrame.lookAt(exitPos, exitPos + flatLook.Unit)
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
 		hum:ChangeState(Enum.HumanoidStateType.Running)
 		SyncState("Warped", {Dest = exitPos})
-		task.delay(0.4, function()
+		task.delay(0.25, function()
 			S.IsWarping = false
 			S.PortalCooldowns = {}
 		end)
@@ -1548,64 +1657,108 @@ local function JumpIntoPortal(entryPortal, partnerPortal)
 		return
 	end
 
-	-- ===== แอนิเมชันตามแนวประตู =====
+	-- ===== แอนิเมชันตามแนวประตู (เร็ว + ขยับตัวจริง) =====
+	local oldSpeed = hum.WalkSpeed
+	local oldJump = hum.JumpPower or hum.JumpHeight
+
 	if isCeiling then
-		-- ติดเพดาน: รอ → ใส่เจ็ต 2 มือ → พุ่งขึ้น
-		NotifyStatus("เปิดเจ็ตไดรฟ์...", c.Main)
+		-- ติดเพดาน: สวมเจ็ต 2 มือ → พุ่งขึ้นเข้าประตู
+		NotifyStatus("สวมเจ็ตไดรฟ์ แล้วพุ่งขึ้น!", c.Main)
 		hum.WalkSpeed = 0
 		hum.JumpPower = 0
-		task.wait(0.35)
+		if hum.UseJumpPower ~= nil then hum.JumpPower = 0 else pcall(function() hum.JumpHeight = 0 end) end
+
 		local leftHand = char:FindFirstChild("LeftHand") or char:FindFirstChild("Left Arm")
 		local rightHand = char:FindFirstChild("RightHand") or char:FindFirstChild("Right Arm")
 		local fxL = CreateJetThruster(leftHand, c)
 		local fxR = CreateJetThruster(rightHand, c)
+		-- ยกมือขึ้นเล็กน้อย
+		task.wait(0.12)
 		SpawnPortalEntryBurst(entryPortal.Pos, c)
-		-- พุ่งขึ้นไปหาประตู
+
 		local start = hrp.Position
-		local target = entryPortal.Pos + entryPortal.Normal * 1.2
+		local target = entryPortal.Pos + (entryPortal.Normal * 0.6)
 		local t0 = os.clock()
-		local dur = 0.55
-		while os.clock() - t0 < dur do
+		local dur = 0.32
+		while os.clock() - t0 < dur and hrp and hrp.Parent do
 			local a = math.clamp((os.clock() - t0) / dur, 0, 1)
-			a = a * a
-			hrp.CFrame = CFrame.new(start:Lerp(target, a))
-			hrp.AssemblyLinearVelocity = Vector3.new(0, 28, 0)
+			a = a * a * (3 - 2 * a) -- smoothstep
+			local pos = start:Lerp(target, a)
+			hrp.CFrame = CFrame.new(pos) * CFrame.Angles(math.rad(-25 * a), 0, 0)
+			hrp.AssemblyLinearVelocity = (target - start).Unit * (55 * (0.4 + a))
 			RunService.Heartbeat:Wait()
 		end
 		CleanupJet(fxL)
 		CleanupJet(fxR)
-		hum.WalkSpeed = 16
-		hum.JumpPower = 50
+		hum.WalkSpeed = oldSpeed
+		if hum.UseJumpPower ~= nil then hum.JumpPower = oldJump else pcall(function() hum.JumpHeight = oldJump end) end
 		finishWarp(exitPos, lookDir)
-	elseif isFloor or (isVertical == false and n.Y > 0) then
-		-- แนวนอน / พื้น: กระโดดลง
-		NotifyStatus("กระโดดเข้าประตู...", c.Main)
+
+	elseif isFloor then
+		-- พื้น / แนวนอน: วิ่งแล้วกระโดดลงเข้าประตู
+		NotifyStatus("กระโดดเข้าประตู!", c.Main)
 		SpawnPortalEntryBurst(entryPortal.Pos, c)
+		local walkTrack = PlayCharAnim(hum, 507777826, 1.6) -- run
+		local jumpTrack = PlayCharAnim(hum, 507765000, 1.3) -- jump
+
+		local start = hrp.Position
+		local mid = entryPortal.Pos + Vector3.new(0, 2.2, 0)
+		local target = entryPortal.Pos + Vector3.new(0, 0.3, 0)
 		hum:ChangeState(Enum.HumanoidStateType.Jumping)
-		local start = hrp.Position
-		local target = entryPortal.Pos + Vector3.new(0, 0.5, 0)
+		hrp.AssemblyLinearVelocity = Vector3.new(0, 42, 0)
+
 		local t0 = os.clock()
-		local dur = 0.38
-		while os.clock() - t0 < dur do
+		local dur = 0.28
+		while os.clock() - t0 < dur and hrp and hrp.Parent do
 			local a = math.clamp((os.clock() - t0) / dur, 0, 1)
-			hrp.CFrame = CFrame.new(start:Lerp(target, a * a))
+			local pos
+			if a < 0.45 then
+				pos = start:Lerp(mid, a / 0.45)
+			else
+				pos = mid:Lerp(target, (a - 0.45) / 0.55)
+			end
+			hrp.CFrame = CFrame.new(pos)
 			RunService.Heartbeat:Wait()
 		end
+		if walkTrack then walkTrack:Stop(0.1) end
+		if jumpTrack then jumpTrack:Stop(0.1) end
 		finishWarp(exitPos, lookDir)
+
 	else
-		-- แนวตั้ง (ผนัง): เดินเข้าไป
-		NotifyStatus("เดินเข้าประตูมิติ...", c.Main)
+		-- แนวตั้ง (ผนัง): วิ่งเข้าไปจริงๆ ขาขยับ
+		NotifyStatus("วิ่งเข้าประตูมิติ!", c.Main)
 		SpawnPortalEntryBurst(entryPortal.Pos, c)
-		local start = hrp.Position
-		local target = entryPortal.Pos + entryPortal.Normal * 0.8
+
+		local target = entryPortal.Pos + (entryPortal.Normal * 0.5)
+		local dir = (target - hrp.Position)
+		dir = Vector3.new(dir.X, 0, dir.Z)
+		if dir.Magnitude < 0.1 then dir = Vector3.new(entryPortal.Normal.X, 0, entryPortal.Normal.Z) end
+		dir = dir.Unit
+
+		-- หันหน้าเข้าประตูแล้ววิ่ง
+		hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + dir)
+		hum.WalkSpeed = math.max(oldSpeed, 22)
+		local runTrack = PlayCharAnim(hum, 507777826, 1.8) -- R15 run
+		hum:MoveTo(target)
+
 		local t0 = os.clock()
-		local dur = 0.42
-		while os.clock() - t0 < dur do
-			local a = math.clamp((os.clock() - t0) / dur, 0, 1)
-			local pos = start:Lerp(target, a)
-			hrp.CFrame = CFrame.lookAt(pos, pos + entryPortal.Normal)
+		local maxT = 0.45
+		while os.clock() - t0 < maxT and hrp and hrp.Parent do
+			local dist = (Vector3.new(hrp.Position.X, 0, hrp.Position.Z) - Vector3.new(target.X, 0, target.Z)).Magnitude
+			if dist < 1.4 then break end
+			-- ดันเข้าไปเพิ่ม
+			hrp.AssemblyLinearVelocity = Vector3.new(dir.X * 28, hrp.AssemblyLinearVelocity.Y, dir.Z * 28)
 			RunService.Heartbeat:Wait()
 		end
+		-- ดึงเข้าประตูช่วงสุดท้าย
+		local pullT0 = os.clock()
+		while os.clock() - pullT0 < 0.12 and hrp and hrp.Parent do
+			hrp.CFrame = hrp.CFrame:Lerp(CFrame.lookAt(target, target + dir), 0.35)
+			RunService.Heartbeat:Wait()
+		end
+		if runTrack then runTrack:Stop(0.08) end
+		hum.WalkSpeed = oldSpeed
+		hum:MoveTo(hrp.Position)
 		finishWarp(exitPos, lookDir)
 	end
 end
@@ -2189,7 +2342,8 @@ RunService.Heartbeat:Connect(function()
 			local delta = hrp.Position - entry.Pos
 			local alongNormal = delta:Dot(entry.Normal)
 			local radial = (delta - entry.Normal * alongNormal).Magnitude
-			if radial <= 4.2 and alongNormal >= -2.2 and alongNormal <= 5.0 then
+			-- รองรับทุกแนว: พื้น ผนัง เพดาน
+			if radial <= 5.0 and alongNormal >= -3.5 and alongNormal <= 6.0 then
 				local d = delta.Magnitude
 				if d < nearestDist then
 					nearestDist = d
