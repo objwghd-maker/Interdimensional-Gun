@@ -105,7 +105,7 @@ local MapDirectory = {
 local ColorList = {
 	{Name = "เขียว", Main = Color3.fromRGB(74, 222, 128), Core = Color3.fromRGB(22, 163, 74), Deep = Color3.fromRGB(10, 72, 32), Glow = Color3.fromRGB(220, 255, 230), Btn = Color3.fromRGB(30, 41, 59)},
 	{Name = "ฟ้า", Main = Color3.fromRGB(56, 189, 248), Core = Color3.fromRGB(2, 132, 199), Deep = Color3.fromRGB(12, 48, 92), Glow = Color3.fromRGB(215, 244, 255), Btn = Color3.fromRGB(30, 41, 59)},
-	{Name = "แดง", Main = Color3.fromRGB(244, 63, 94), Core = Color3.fromRGB(190, 18, 60), Deep = Color3.fromRGB(88, 12, 32), Glow = Color3.fromRGB(255, 218, 226), Btn = Color3.fromRGB(30, 41, 59)},
+	{Name = "แดง", Main = Color3.fromRGB(220, 20, 20), Core = Color3.fromRGB(160, 0, 0), Deep = Color3.fromRGB(70, 0, 0), Glow = Color3.fromRGB(255, 60, 40), Btn = Color3.fromRGB(40, 10, 10)},
 	{Name = "ทอง", Main = Color3.fromRGB(251, 191, 36), Core = Color3.fromRGB(217, 119, 6), Deep = Color3.fromRGB(96, 52, 8), Glow = Color3.fromRGB(255, 245, 205), Btn = Color3.fromRGB(30, 41, 59)},
 	{Name = "ม่วง", Main = Color3.fromRGB(192, 132, 252), Core = Color3.fromRGB(126, 34, 206), Deep = Color3.fromRGB(56, 16, 96), Glow = Color3.fromRGB(242, 226, 255), Btn = Color3.fromRGB(30, 41, 59)},
 	{Name = "ส้ม", Main = Color3.fromRGB(251, 146, 60), Core = Color3.fromRGB(234, 88, 12), Deep = Color3.fromRGB(110, 42, 8), Glow = Color3.fromRGB(255, 237, 213), Btn = Color3.fromRGB(30, 41, 59)},
@@ -141,6 +141,7 @@ local S = {
 	PortalEffectsEnabled = true,
 	MapTerrainEnabled = true,
 	PortalSize = 7.6,
+	SuckRange = 4.0,
 	NextActivationAt = 0,
 	ThumbCache = {},
 	DeviceGlowParts = {},
@@ -886,7 +887,7 @@ do
 	SettingsFrame.Name = "SettingsFrame"
 	SettingsFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 	SettingsFrame.Position = UDim2.new(0.5, 0, 0.46, 0)
-	SettingsFrame.Size = UDim2.new(0.84, 0, 0, 280)
+	SettingsFrame.Size = UDim2.new(0.84, 0, 0, 340)
 	SettingsFrame.BackgroundColor3 = Color3.fromRGB(20, 25, 36)
 	SettingsFrame.BorderSizePixel = 0
 	SettingsFrame.Visible = false
@@ -963,7 +964,7 @@ do
 	SizeBox.Position = UDim2.new(0, 14, 0, 212)
 	SizeBox.BackgroundColor3 = Color3.fromRGB(30, 38, 56)
 	SizeBox.Text = tostring(S.PortalSize or 7.6)
-	SizeBox.PlaceholderText = "เช่น 7.6 / 50 / 200 / 1000"
+	SizeBox.PlaceholderText = "ใส่เลขเท่าไหร่ก็ได้ ไม่จำกัด"
 	SizeBox.TextColor3 = Color3.fromRGB(248, 250, 252)
 	SizeBox.PlaceholderColor3 = Color3.fromRGB(148, 163, 184)
 	SizeBox.Font = Enum.Font.GothamBold
@@ -995,8 +996,8 @@ do
 			SizeBox.Text = tostring(S.PortalSize or 7.6)
 			return
 		end
-		-- ไร้ขีดจำกัดด้านบน ขั้นต่ำเล็กน้อยกันพัง
 		if n < 0.5 then n = 0.5 end
+		-- ไม่มีเพดานสูงสุดจริงๆ
 		S.PortalSize = n
 		SizeBox.Text = tostring(n)
 		SizeLabel.Text = "ขนาดประตูมิติ: " .. tostring(n) .. " (ไม่จำกัด)"
@@ -1008,11 +1009,11 @@ do
 						Size = Vector3.new(n, n, 0.05)
 					}):Play()
 				end
+				-- trigger ใช้แรงดูดแยก ไม่ยึดขนาดประตู
 				local trig = entry.Model:FindFirstChild("PortalTrigger")
 				if trig and trig:IsA("BasePart") then
-					local tSize = math.max(3.5, n * 0.55)
-					-- ไม่จำกัดขนาด trigger ด้วย
-					trig.Size = Vector3.new(tSize, n * 1.05, n * 1.05)
+					local r = math.max(3.0, S.SuckRange or 4)
+					trig.Size = Vector3.new(math.max(3.5, r * 0.9), r * 2.0, r * 2.0)
 				end
 			end
 		end
@@ -1025,6 +1026,81 @@ do
 	end)
 	SizeBox.FocusLost:Connect(function(enter)
 		if enter then ApplyPortalSize(SizeBox.Text) end
+	end)
+
+	-- ===== แรง/ระยะดูด (แยกจากขนาดประตู) =====
+	local SuckLabel = Instance.new("TextLabel")
+	SuckLabel.Name = "SuckRangeLabel"
+	SuckLabel.Size = UDim2.new(1, -28, 0, 22)
+	SuckLabel.Position = UDim2.new(0, 14, 0, 254)
+	SuckLabel.BackgroundTransparency = 1
+	SuckLabel.Text = "ระยะดูดเข้าประตู (แยกจากขนาด ไม่จำกัด)"
+	SuckLabel.TextColor3 = Color3.fromRGB(248, 250, 252)
+	SuckLabel.Font = Enum.Font.GothamBold
+	SuckLabel.TextSize = 12
+	SuckLabel.TextXAlignment = Enum.TextXAlignment.Left
+	SuckLabel.ZIndex = 66
+	SuckLabel.Parent = SettingsFrame
+	UI.SuckRangeLabel = SuckLabel
+
+	local SuckBox = Instance.new("TextBox")
+	SuckBox.Name = "SuckRangeBox"
+	SuckBox.Size = UDim2.new(0.55, 0, 0, 34)
+	SuckBox.Position = UDim2.new(0, 14, 0, 280)
+	SuckBox.BackgroundColor3 = Color3.fromRGB(30, 38, 56)
+	SuckBox.Text = tostring(S.SuckRange or 4)
+	SuckBox.PlaceholderText = "เช่น 3 / 4 / 10 / เท่าไหร่ก็ได้"
+	SuckBox.TextColor3 = Color3.fromRGB(248, 250, 252)
+	SuckBox.PlaceholderColor3 = Color3.fromRGB(148, 163, 184)
+	SuckBox.Font = Enum.Font.GothamBold
+	SuckBox.TextSize = 14
+	SuckBox.ClearTextOnFocus = false
+	SuckBox.ZIndex = 66
+	SuckBox.Parent = SettingsFrame
+	Instance.new("UICorner", SuckBox).CornerRadius = UDim.new(0, 8)
+	UI.SuckRangeBox = SuckBox
+
+	local SuckApplyBtn = Instance.new("TextButton")
+	SuckApplyBtn.Name = "SuckRangeApply"
+	SuckApplyBtn.Size = UDim2.new(0.35, 0, 0, 34)
+	SuckApplyBtn.Position = UDim2.new(0.62, 0, 0, 280)
+	SuckApplyBtn.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
+	SuckApplyBtn.Text = "ใช้ระยะดูด"
+	SuckApplyBtn.TextColor3 = Color3.fromRGB(248, 250, 252)
+	SuckApplyBtn.Font = Enum.Font.GothamBold
+	SuckApplyBtn.TextSize = 13
+	SuckApplyBtn.ZIndex = 66
+	SuckApplyBtn.Parent = SettingsFrame
+	Instance.new("UICorner", SuckApplyBtn).CornerRadius = UDim.new(0, 8)
+
+	local function ApplySuckRange(raw)
+		local n = tonumber(raw)
+		if not n or n ~= n or n == math.huge or n == -math.huge then
+			NotifyStatus("ใส่ตัวเลขระยะดูดให้ถูกต้อง", Color3.fromRGB(248, 113, 113))
+			SuckBox.Text = tostring(S.SuckRange or 4)
+			return
+		end
+		if n < 0.5 then n = 0.5 end
+		S.SuckRange = n
+		SuckBox.Text = tostring(n)
+		SuckLabel.Text = "ระยะดูดเข้าประตู: " .. tostring(n) .. " (ไม่จำกัด)"
+		for _, entry in pairs(S.Portals) do
+			if entry and entry.Model and entry.Model.Parent then
+				local trig = entry.Model:FindFirstChild("PortalTrigger")
+				if trig and trig:IsA("BasePart") then
+					trig.Size = Vector3.new(math.max(3.5, n * 0.9), n * 2.0, n * 2.0)
+				end
+			end
+		end
+		NotifyStatus("ตั้งระยะดูดเป็น " .. tostring(n) .. " แล้ว", Color3.fromRGB(56, 189, 248))
+	end
+	UI.ApplySuckRange = ApplySuckRange
+
+	SuckApplyBtn.MouseButton1Click:Connect(function()
+		ApplySuckRange(SuckBox.Text)
+	end)
+	SuckBox.FocusLost:Connect(function(enter)
+		if enter then ApplySuckRange(SuckBox.Text) end
 	end)
 end
 
@@ -1254,12 +1330,12 @@ local function SetPortalOpenState(entry, isOpen)
 		end
 		if isOpen then
 			local sz = S.PortalSize or 7.6
+			local suck = math.max(2.5, S.SuckRange or 4)
 			TweenService:Create(surf, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 				Size = Vector3.new(sz, sz, 0.05)
 			}):Play()
 			if trig and trig:IsA("BasePart") then
-				local tSize = math.max(3.5, sz * 0.55)
-				trig.Size = Vector3.new(tSize, sz * 1.05, sz * 1.05)
+				trig.Size = Vector3.new(math.max(3.5, suck * 0.9), suck * 2.0, suck * 2.0)
 			end
 		else
 			TweenService:Create(surf, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
@@ -1954,11 +2030,12 @@ local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
 	emitter.Enabled = S.PortalEffectsEnabled
 
 	local sz = S.PortalSize or 7.6
+	local suck = math.max(2.5, S.SuckRange or 4)
 	local trigger = Instance.new("Part")
 	trigger.Name = "PortalTrigger"
 	trigger.Shape = Enum.PartType.Cylinder
-	local tSize = math.max(3.5, sz * 0.55)
-	trigger.Size = Vector3.new(tSize, sz * 1.05, sz * 1.05)
+	-- ขนาด trigger ตามระยะดูด ไม่ตามขนาดประตู
+	trigger.Size = Vector3.new(math.max(3.5, suck * 0.9), suck * 2.0, suck * 2.0)
 	trigger.Transparency = 1
 	trigger.Anchored = true
 	trigger.CanCollide = false
@@ -2034,6 +2111,12 @@ local function RefreshSettingsPanel()
 	end
 	if UI.PortalSizeLabel then
 		UI.PortalSizeLabel.Text = "ขนาดประตูมิติ: " .. tostring(S.PortalSize or 7.6) .. " (ไม่จำกัด)"
+	end
+	if UI.SuckRangeBox then
+		UI.SuckRangeBox.Text = tostring(S.SuckRange or 4)
+	end
+	if UI.SuckRangeLabel then
+		UI.SuckRangeLabel.Text = "ระยะดูดเข้าประตู: " .. tostring(S.SuckRange or 4) .. " (ไม่จำกัด)"
 	end
 end
 
@@ -2393,9 +2476,9 @@ RunService.Heartbeat:Connect(function()
 			local delta = hrp.Position - entry.Pos
 			local alongNormal = delta:Dot(entry.Normal)
 			local radial = (delta - entry.Normal * alongNormal).Magnitude
-			local half = math.max(3.2, (S.PortalSize or 7.6) * 0.42)
-			-- ต้องเข้าใกล้/เหยียบประตูจริงก่อนถึงจะดูด (กันดูดจากไกล)
-			if radial <= half and alongNormal >= -1.8 and alongNormal <= (half * 0.85 + 1.2) then
+			-- ระยะดูดแยกจากขนาดประตู (S.SuckRange)
+			local half = math.max(2.5, S.SuckRange or 4)
+			if radial <= half and alongNormal >= -1.8 and alongNormal <= (half * 0.9 + 1.0) then
 				local otherIdx = (slotIdx == 1) and 2 or 1
 				local partner = S.Portals[otherIdx]
 				JumpIntoPortal(entry, partner)
