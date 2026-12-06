@@ -52,6 +52,8 @@ local IsWarping=false
 local PortalCooldowns={}
 local GunGlowParts={}
 local InfinityLabels={}
+local ScrapParts={}
+local ScrapMode=true
 
 local function GetSafeTopOffset()
 	local topY=64
@@ -145,6 +147,71 @@ AddGunPart("PistolGrip",Vector3.new(0.28,0.56,0.34),Color3.fromRGB(20,24,34),Enu
 AddGunPart("GripGlowStrip",Vector3.new(0.30,0.44,0.08),c0.Main,Enum.Material.Neon,CFrame.new(0,-0.45,0.58)*CFrame.Angles(math.rad(-18),0,0),nil,"Main")
 AddGunPart("GripBasePlate",Vector3.new(0.32,0.10,0.38),Color3.fromRGB(38,44,60),Enum.Material.Metal,CFrame.new(0,-0.70,0.51)*CFrame.Angles(math.rad(-18),0,0))
 
+local function CollectMapScrap()
+	table.clear(ScrapParts)
+	local char=LP.Character
+	for _,obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") and not obj:IsA("Terrain") and not obj.Anchored then
+			if not (char and obj:IsDescendantOf(char)) and not obj:IsDescendantOf(Folder) and not obj:IsDescendantOf(Tool) then
+				if not obj:FindFirstAncestorWhichIsA("Model") or not obj:FindFirstAncestorWhichIsA("Model"):FindFirstChildOfClass("Humanoid") then
+					table.insert(ScrapParts,obj)
+					if #ScrapParts>=24 then break end
+				end
+			end
+		end
+	end
+end
+
+local function AssembleMapScrapAroundGun()
+	if not ScrapMode then return end
+	if #ScrapParts==0 then CollectMapScrap() end
+	local hrp=LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return end
+	local baseCF=MuzzleWindow.CFrame
+	local offsets={
+		CFrame.new(0,0.55,-0.2)*CFrame.Angles(0,0,math.rad(90)),
+		CFrame.new(0,-0.55,-0.2)*CFrame.Angles(0,0,math.rad(90)),
+		CFrame.new(-0.55,0,-0.2),
+		CFrame.new(0.55,0,-0.2),
+		CFrame.new(0,0,-1.35)
+	}
+	local idx=1
+	for _,p in ipairs(ScrapParts) do
+		if p and p.Parent and not p.Anchored then
+			local off=offsets[((idx-1)%#offsets)+1]
+			p.CanCollide=false
+			p.AssemblyLinearVelocity=Vector3.zero
+			p.AssemblyAngularVelocity=Vector3.zero
+			p.CFrame=baseCF*off
+			idx+=1
+			if idx>5 then break end
+		end
+	end
+end
+
+local function ArrangeMapScrapAtPortal(pos,normal)
+	if not ScrapMode then return end
+	if #ScrapParts==0 then CollectMapScrap() end
+	local count=math.min(#ScrapParts,12)
+	if count<=0 then return end
+	local upRef=math.abs(normal.Y)>0.92 and Vector3.new(0,0,-1) or Vector3.new(0,1,0)
+	local zAxis=normal:Cross(upRef).Unit
+	local yAxis=zAxis:Cross(normal).Unit
+	local basis=CFrame.fromMatrix(pos+(normal*0.2),normal,yAxis,zAxis)
+	local radius=3.6
+	for i=1,count do
+		local p=ScrapParts[i]
+		if p and p.Parent and not p.Anchored then
+			local ang=(i/count)*math.pi*2
+			local localOff=CFrame.new(0,math.cos(ang)*radius,math.sin(ang)*radius)
+			p.CanCollide=false
+			p.AssemblyLinearVelocity=Vector3.zero
+			p.AssemblyAngularVelocity=Vector3.zero
+			p.CFrame=basis*localOff
+		end
+	end
+end
+
 local SGui=Instance.new("ScreenGui")
 SGui.Name="PortalGunSystem"
 SGui.ResetOnSpawn=false
@@ -201,7 +268,7 @@ local ControlDock=Instance.new("Frame")
 ControlDock.Name="ControlDock"
 ControlDock.AnchorPoint=Vector2.new(1,0)
 ControlDock.Position=UDim2.new(1,-14,0,safeTopY)
-ControlDock.Size=UDim2.new(0,138,0,122)
+ControlDock.Size=UDim2.new(0,138,0,162)
 ControlDock.BackgroundTransparency=1
 ControlDock.Parent=HUD
 
@@ -230,7 +297,14 @@ end
 
 local OpenMapBtn,SOpen=MakeDockBtn("OpenMapBtn","OPEN MAP",Color3.fromRGB(16,20,30),Color3.fromRGB(255,255,255),c0.Main)
 local ColorBtn,SCol=MakeDockBtn("ColorBtn","COLOR: EMERALD",Color3.fromRGB(16,20,30),c0.Main,c0.Main)
+local ScrapBtn,SScrap=MakeDockBtn("ScrapBtn","MAP PARTS: ON",Color3.fromRGB(16,28,38),c0.Glow,c0.Main)
 local ClearBtn,SClear=MakeDockBtn("ClearBtn","CLEAR (0/2)",Color3.fromRGB(36,18,24),Color3.fromRGB(255,160,175),Color3.fromRGB(220,50,80))
+
+ScrapBtn.MouseButton1Click:Connect(function()
+	ScrapMode=not ScrapMode
+	ScrapBtn.Text=ScrapMode and "MAP PARTS: ON" or "MAP PARTS: OFF"
+	if ScrapMode then CollectMapScrap() end
+end)
 
 local FireBtn=Instance.new("TextButton")
 FireBtn.Name="FireBtn"
@@ -336,7 +410,7 @@ MapHint.Position=UDim2.new(0.5,0,0,8)
 MapHint.Size=UDim2.new(0,290,0,26)
 MapHint.BackgroundColor3=Color3.fromRGB(10,14,22)
 MapHint.BackgroundTransparency=0.25
-MapHint.Text="ลาก 1 นิ้วเลื่อน | จีบ 2 นิ้วซูม | แตะปักหมุด"
+MapHint.Text="1 finger drag | 2 finger pinch | Tap pin"
 MapHint.TextColor3=Color3.fromRGB(220,230,245)
 MapHint.Font=Enum.Font.GothamBold
 MapHint.TextSize=11
@@ -425,6 +499,7 @@ local function ApplyTheme()
 	TRight.BackgroundColor3=c.Main
 	SOpen.Color=c.Main
 	SCol.Color=c.Main
+	SScrap.Color=c.Main
 	SMap.Color=c.Main
 	FireBtn.BackgroundColor3=c.Btn
 	ColorBtn.Text="COLOR: "..c.Name
@@ -956,6 +1031,8 @@ local function CreatePortalAtSurface(slotIdx,pos,rawNormal,colorTheme)
 	TweenService:Create(outerRim,TweenInfo.new(0.24,Enum.EasingStyle.Back,Enum.EasingDirection.Out),{Size=Vector3.new(0.06,7.2,7.2)}):Play()
 	TweenService:Create(innerCore,TweenInfo.new(0.24,Enum.EasingStyle.Back,Enum.EasingDirection.Out),{Size=Vector3.new(0.07,5.4,5.4)}):Play()
 
+	ArrangeMapScrapAtPortal(pos,normal)
+
 	local entry={Slot=slotIdx,Model=model,Pos=pos,Normal=normal,Layers={layer1,layer2,layer3,fleckHolder}}
 	Portals[slotIdx]=entry
 	UpdateClearLabel()
@@ -978,6 +1055,7 @@ end
 
 RunService.RenderStepped:Connect(function(dt)
 	if MapBackdrop.Visible then UpdateMapUI() end
+	if HUD.Visible and ScrapMode then AssembleMapScrapAroundGun() end
 	for _,entry in ipairs(Portals) do
 		if entry and entry.Model and entry.Model.Parent and entry.Layers then
 			entry.Layers[1].Rotation=(entry.Layers[1].Rotation+190*dt)%360
@@ -1040,6 +1118,7 @@ FireBtn.MouseButton1Click:Connect(ShootPortal)
 
 Tool.Equipped:Connect(function()
 	HUD.Visible=true
+	CollectMapScrap()
 	Folder:SetAttribute("GunEquipped",true)
 	SyncState("GunEquipped",{Equipped=true})
 end)
