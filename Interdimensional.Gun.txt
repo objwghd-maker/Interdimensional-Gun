@@ -161,6 +161,10 @@ local S = {
 	FallbackStartDist = nil,
 	FallbackStartScale = 0.45,
 	FallbackWorldAnchor = Vector2.new(0, 0),
+	PowerImmortalEnabled = false,
+	PowerNormalDeathCFrame = nil,
+	PowerVoidRespawn = false,
+	PowerLastGroundCFrame = nil,
 }
 
 local UI = {}
@@ -330,6 +334,7 @@ local function BuildGunTool(targetBackpack)
 		if UI.MapBackdrop then UI.MapBackdrop.Visible = false end
 		if UI.RiftFrame then UI.RiftFrame.Visible = false end
 		if UI.SettingsFrame then UI.SettingsFrame.Visible = false end
+		if UI.PowerFrame then UI.PowerFrame.Visible = false end
 		Folder:SetAttribute("ControllerEquipped", false)
 		SyncState("ControllerEquipped", {Equipped = false})
 	end)
@@ -488,6 +493,7 @@ do
 	UI.ColorBtn = MakeDockBtn("ColorBtn", "สีประตู: เขียว", Color3.fromRGB(30, 38, 54), Color3.fromRGB(241, 245, 249), Color3.fromRGB(100, 116, 139))
 	UI.ClearBtn = MakeDockBtn("ClearBtn", "ล้างประตู (0/2)", Color3.fromRGB(45, 32, 38), Color3.fromRGB(248, 250, 252), Color3.fromRGB(148, 163, 184))
 	UI.SettingsBtn = MakeDockBtn("SettingsBtn", "ตั้งค่า", Color3.fromRGB(30, 38, 54), Color3.fromRGB(241, 245, 249), Color3.fromRGB(100, 116, 139))
+	UI.PowerBtn = MakeDockBtn("PowerBtn", "พลัง (POWERS)", Color3.fromRGB(30, 38, 54), Color3.fromRGB(241, 245, 249), Color3.fromRGB(100, 116, 139))
 
 	local PortalActionBtn = Instance.new("TextButton")
 	PortalActionBtn.Name = "ActivatePortalBtn"
@@ -2207,6 +2213,7 @@ UI.DimPanelBtn.MouseButton1Click:Connect(function()
 	if UI.RiftFrame.Visible then
 		UI.MapBackdrop.Visible = false
 		UI.SettingsFrame.Visible = false
+		if UI.PowerFrame then UI.PowerFrame.Visible = false end
 		RefreshMapButtons()
 		RefreshPlayerButtons()
 	end
@@ -2217,6 +2224,7 @@ UI.RiftCloseBtn.MouseButton1Click:Connect(function() UI.RiftFrame.Visible = fals
 UI.OpenMapBtn.MouseButton1Click:Connect(function()
 	UI.RiftFrame.Visible = false
 	UI.SettingsFrame.Visible = false
+	if UI.PowerFrame then UI.PowerFrame.Visible = false end
 	UI.MapBackdrop.Visible = true
 	UI.MapEmptyLabel.Visible = true
 	UI.MapEmptyLabel.Text = "กำลังอ่านข้อมูลแผนที่..."
@@ -2660,10 +2668,195 @@ UI.SettingsBtn.MouseButton1Click:Connect(function()
 	if UI.SettingsFrame.Visible then
 		UI.RiftFrame.Visible = false
 		UI.MapBackdrop.Visible = false
+		if UI.PowerFrame then UI.PowerFrame.Visible = false end
 		RefreshSettingsPanel()
 	end
 end)
 RefreshSettingsPanel()
+
+do
+	local PowerFrame = Instance.new("Frame")
+	PowerFrame.Name = "PowerWindow"
+	PowerFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+	PowerFrame.Size = UDim2.new(0.84, 0, 0, 260)
+	PowerFrame.Position = UDim2.new(0.5, 0, 0.46, 0)
+	PowerFrame.BackgroundColor3 = Color3.fromRGB(20, 25, 36)
+	PowerFrame.BorderSizePixel = 0
+	PowerFrame.Visible = false
+	PowerFrame.Active = true
+	PowerFrame.ZIndex = 65
+	PowerFrame.Parent = UI.SGui
+	Instance.new("UICorner", PowerFrame).CornerRadius = UDim.new(0, 14)
+	local PStroke = Instance.new("UIStroke")
+	PStroke.Color = Color3.fromRGB(74, 222, 128)
+	PStroke.Thickness = 2
+	PStroke.Parent = PowerFrame
+	UI.PowerFrame = PowerFrame
+
+	local PowerTitle = Instance.new("TextLabel")
+	PowerTitle.Size = UDim2.new(1, -58, 0, 34)
+	PowerTitle.Position = UDim2.new(0, 14, 0, 8)
+	PowerTitle.BackgroundTransparency = 1
+	PowerTitle.Text = "เมนูพลัง (POWERS)"
+	PowerTitle.TextColor3 = Color3.fromRGB(74, 222, 128)
+	PowerTitle.Font = Enum.Font.GothamBlack
+	PowerTitle.TextSize = 14
+	PowerTitle.TextXAlignment = Enum.TextXAlignment.Left
+	PowerTitle.ZIndex = 66
+	PowerTitle.Parent = PowerFrame
+
+	local PowerClose = Instance.new("TextButton")
+	PowerClose.Size = UDim2.new(0, 34, 0, 34)
+	PowerClose.Position = UDim2.new(1, -44, 0, 8)
+	PowerClose.BackgroundColor3 = Color3.fromRGB(153, 27, 27)
+	PowerClose.Text = "X"
+	PowerClose.TextColor3 = Color3.fromRGB(255, 255, 255)
+	PowerClose.Font = Enum.Font.GothamBold
+	PowerClose.TextSize = 16
+	PowerClose.ZIndex = 66
+	PowerClose.Parent = PowerFrame
+	Instance.new("UICorner", PowerClose).CornerRadius = UDim.new(0, 8)
+	UI.PowerClose = PowerClose
+
+	local PowerScroll = Instance.new("ScrollingFrame")
+	PowerScroll.Size = UDim2.new(1, -28, 1, -56)
+	PowerScroll.Position = UDim2.new(0, 14, 0, 48)
+	PowerScroll.BackgroundTransparency = 1
+	PowerScroll.ScrollBarThickness = 4
+	PowerScroll.CanvasSize = UDim2.new(0, 0, 0, 60)
+	PowerScroll.ZIndex = 66
+	PowerScroll.Parent = PowerFrame
+	Instance.new("UIListLayout", PowerScroll).Padding = UDim.new(0, 8)
+	UI.PowerScroll = PowerScroll
+
+	local ImmortalToggle = Instance.new("TextButton")
+	ImmortalToggle.Name = "ImmortalToggle"
+	ImmortalToggle.Size = UDim2.new(1, -6, 0, 42)
+	ImmortalToggle.BackgroundColor3 = Color3.fromRGB(30, 38, 56)
+	ImmortalToggle.Text = "โหมดอมตะ: ปิด"
+	ImmortalToggle.TextColor3 = Color3.fromRGB(248, 113, 113)
+	ImmortalToggle.Font = Enum.Font.GothamBold
+	ImmortalToggle.TextSize = 13
+	ImmortalToggle.ZIndex = 67
+	ImmortalToggle.Parent = PowerScroll
+	Instance.new("UICorner", ImmortalToggle).CornerRadius = UDim.new(0, 8)
+	UI.ImmortalToggle = ImmortalToggle
+end
+
+local function RefreshImmortalToggle()
+	if not UI.ImmortalToggle then return end
+	if S.PowerImmortalEnabled then
+		UI.ImmortalToggle.Text = "โหมดอมตะ: เปิด"
+		UI.ImmortalToggle.TextColor3 = Color3.fromRGB(74, 222, 128)
+	else
+		UI.ImmortalToggle.Text = "โหมดอมตะ: ปิด"
+		UI.ImmortalToggle.TextColor3 = Color3.fromRGB(248, 113, 113)
+	end
+end
+
+local function IsValidPowerFloor(part, char)
+	if not part or not part:IsA("BasePart") then return false end
+	if not part.CanCollide or part.Transparency >= 0.95 then return false end
+	if char and part:IsDescendantOf(char) then return false end
+	return true
+end
+
+local function FindNearestPowerFloor(originPos, char)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = char and {char} or {}
+	local downResult = workspace:Raycast(originPos + Vector3.new(0, 80, 0), Vector3.new(0, -250, 0), params)
+	if downResult and IsValidPowerFloor(downResult.Instance, char) then
+		return CFrame.new(downResult.Position + Vector3.new(0, 3.5, 0))
+	end
+	local angles = {0, 45, 90, 135, 180, 225, 270, 315}
+	local distances = {20, 45, 80, 130}
+	for _, dist in ipairs(distances) do
+		for _, deg in ipairs(angles) do
+			local rad = math.rad(deg)
+			local checkPos = Vector3.new(originPos.X + math.cos(rad) * dist, originPos.Y + 90, originPos.Z + math.sin(rad) * dist)
+			local hit = workspace:Raycast(checkPos, Vector3.new(0, -260, 0), params)
+			if hit and IsValidPowerFloor(hit.Instance, char) then
+				return CFrame.new(hit.Position + Vector3.new(0, 3.5, 0))
+			end
+		end
+	end
+	return S.PowerLastGroundCFrame
+end
+
+RunService.Heartbeat:Connect(function()
+	if not S.PowerImmortalEnabled then return end
+	local char = LP.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hrp and hum and hum.Health > 0 then
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = {char}
+		local floorRay = workspace:Raycast(hrp.Position, Vector3.new(0, -8, 0), params)
+		if floorRay and IsValidPowerFloor(floorRay.Instance, char) and hrp.Position.Y > workspace.FallenPartsDestroyHeight + 25 then
+			S.PowerLastGroundCFrame = hrp.CFrame
+		end
+	end
+end)
+
+local function BindPowerCharacter(char)
+	local hum = char:WaitForChild("Humanoid")
+	local hrp = char:WaitForChild("HumanoidRootPart")
+	if S.PowerImmortalEnabled then
+		if S.PowerVoidRespawn then
+			task.wait(0.15)
+			local targetCF = FindNearestPowerFloor(S.PowerNormalDeathCFrame and S.PowerNormalDeathCFrame.Position or hrp.Position, char)
+			if targetCF then
+				hrp.CFrame = targetCF
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+			end
+			S.PowerVoidRespawn = false
+		elseif S.PowerNormalDeathCFrame then
+			task.wait(0.15)
+			hrp.CFrame = S.PowerNormalDeathCFrame
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			S.PowerNormalDeathCFrame = nil
+		end
+	end
+	hum.Died:Connect(function()
+		if not S.PowerImmortalEnabled or not hrp then return end
+		local diedInVoid = hrp.Position.Y <= workspace.FallenPartsDestroyHeight + 25
+		S.PowerNormalDeathCFrame = hrp.CFrame
+		S.PowerVoidRespawn = diedInVoid
+	end)
+end
+
+if LP.Character then BindPowerCharacter(LP.Character) end
+LP.CharacterAdded:Connect(BindPowerCharacter)
+
+UI.PowerBtn.MouseButton1Click:Connect(function()
+	if UI.PowerFrame then
+		UI.PowerFrame.Visible = not UI.PowerFrame.Visible
+		if UI.PowerFrame.Visible then
+			if UI.RiftFrame then UI.RiftFrame.Visible = false end
+			if UI.MapBackdrop then UI.MapBackdrop.Visible = false end
+			if UI.SettingsFrame then UI.SettingsFrame.Visible = false end
+			RefreshImmortalToggle()
+		end
+	end
+end)
+
+UI.PowerClose.MouseButton1Click:Connect(function()
+	if UI.PowerFrame then UI.PowerFrame.Visible = false end
+end)
+
+UI.ImmortalToggle.MouseButton1Click:Connect(function()
+	S.PowerImmortalEnabled = not S.PowerImmortalEnabled
+	if not S.PowerImmortalEnabled then
+		S.PowerNormalDeathCFrame = nil
+		S.PowerVoidRespawn = false
+		S.PowerLastGroundCFrame = nil
+	end
+	RefreshImmortalToggle()
+end)
 
 local function OnCharacterReady(char)
 	S.IsWarping = false
