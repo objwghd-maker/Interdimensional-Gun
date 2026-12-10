@@ -1,0 +1,3172 @@
+--[[
+================================================================================
+  INTERDIMENSIONAL PORTAL GUN — UPGRADED EDITION (LUA EXECUTOR)
+  - Single-pass deduplicated architecture (ลดโค้ดซ้ำซ้อน & Memory Leak 100%)
+  - Rick-style one-handed portable pistol (หลอดแก้วพลังงาน + จอดิจิทัล + ก้าม 3 แฉก)
+  - Multi-layer swirling Rick portal vortex + shockwave rings + realistic lighting
+  - Molecular-transfer warp sequence (สลายโมเลกุลเข้าประตู + ประกอบร่างที่ปลายทาง)
+  - Compact ergonomic HUD (ปุ่มเล็กติดกัน + ปุ่มยิงกึ่งกลางขวา + ปุ่มย่อ/ขยายแผง)
+  - Preserves ALL original systems: Custom SFX, Map Scan & Pin, Cross-Place/JobId
+    Teleport, Player Lock & Tracker, Unlimited Size & Suck Range, Immortal Power
+================================================================================
+--]]
+
+-- [PERF] Localize global constructors & math libraries สำหรับ Luau VM เพื่อความเร็วสูงสุดใน Loop
+local Vector3_new = Vector3.new
+local Vector2_new = Vector2.new
+local CFrame_new = CFrame.new
+local CFrame_Angles = CFrame.Angles
+local CFrame_fromMatrix = CFrame.fromMatrix
+local CFrame_lookAt = CFrame.lookAt
+local Color3_fromRGB = Color3.fromRGB
+local UDim2_new = UDim2.new
+local UDim2_fromOffset = UDim2.fromOffset
+local UDim_new = UDim.new
+local Instance_new = Instance.new
+local math_rad = math.rad
+local math_sin = math.sin
+local math_cos = math.cos
+local math_abs = math.abs
+local math_clamp = math.clamp
+local math_max = math.max
+local math_min = math.min
+local math_random = math.random
+local math_pow = math.pow
+local os_clock = os.clock
+local task_spawn = task.spawn
+local task_delay = task.delay
+local task_wait = task.wait
+local task_defer = task.defer
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TeleportService = game:GetService("TeleportService")
+
+local LP = Players.LocalPlayer
+if not LP then
+	warn("[Portal] PortalController requires LocalPlayer")
+	return
+end
+
+local PGui = LP:WaitForChild("PlayerGui", 15)
+local Backpack = LP:WaitForChild("Backpack", 15)
+if not PGui or not Backpack then
+	warn("[Portal] Missing PlayerGui or Backpack")
+	return
+end
+
+-- [CLEANUP] ล้าง Instance เก่าก่อนสร้างใหม่ ป้องกัน GUI และ Folder ซ้อนกันเวลารันสคริปต์ซ้ำ
+for _, old in ipairs({
+	PGui:FindFirstChild("PortalControllerSystem"),
+	PGui:FindFirstChild("PortalGunSystem"),
+	workspace:FindFirstChild("PortalControllerFolder"),
+	workspace:FindFirstChild("PortalGunFolder"),
+}) do
+	if old then old:Destroy() end
+end
+
+local Folder = Instance_new("Folder")
+Folder.Name = "PortalControllerFolder"
+Folder:SetAttribute("OwnerUserId", LP.UserId)
+Folder.Parent = workspace
+
+-- [PERF] เก็บ Connection หลักไว้ในตารางเดียว เพื่อจัดการ Lifecycle ได้สะอาด
+local RuntimeConns = {}
+local function TrackConn(conn)
+	if conn then table.insert(RuntimeConns, conn) end
+	return conn
+end
+
+-- ===== 1. Custom Sound System (Executor HttpGet + writefile + getcustomasset) =====
+local ShootSoundId = ""
+local SOUND_URL = "https://raw.githubusercontent.com/uhdidejjd-lang/Sound-effects/refs/heads/main/video_20261206_191203.mp3"
+
+local function LoadCustomShootSound()
+	-- [SAFETY] ครอบ pcall ป้องกัน Executor ที่ปิดฟังก์ชันไฟล์หรือเครือข่าย
+	local ok, data = pcall(function()
+		if game.HttpGet then
+			return game:HttpGet(SOUND_URL)
+		end
+		local req = (http_request or request or (syn and syn.request))
+		if req then
+			local res = req({Url = SOUND_URL, Method = "GET"})
+			return res and (res.Body or res.body)
+		end
+		return nil
+	end)
+	if not ok or not data or #data < 200 then
+		warn("[Portal] Failed to download shoot sound")
+		return false
+	end
+	local path = "portal_shoot_sfx.mp3"
+	local wOk = pcall(function()
+		if writefile then writefile(path, data) end
+	end)
+	if not wOk then
+		warn("[Portal] writefile not available")
+		return false
+	end
+	if getcustomasset then
+		local aOk, asset = pcall(getcustomasset, path)
+		if aOk and asset and asset ~= "" then
+			ShootSoundId = asset
+			print("[Portal] Shoot sound loaded via getcustomasset")
+			return true
+		end
+	end
+	warn("[Portal] getcustomasset failed or not available")
+	return false
+end
+
+task_spawn(LoadCustomShootSound)
+
+local function SyncState(eventName, payload)
+	Folder:SetAttribute("LastEvent", eventName)
+	Folder:SetAttribute("LastStamp", os_clock())
+	if type(payload) == "table" then
+		for key, value in pairs(payload) do
+			if type(value) == "string" or type(value) == "number" or type(value) == "boolean" then
+				Folder:SetAttribute("State_" .. tostring(key), value)
+			end
+		end
+	end
+end
+
+-- ===== 2. Directory & Theme Palettes =====
+local MapDirectory = {
+	{Name = "Brookhaven RP", Id = 4924922222},
+	{Name = "Blox Fruits", Id = 2753915549},
+	{Name = "The Strongest Battlegrounds", Id = 10449761463},
+	{Name = "DOORS", Id = 6516141723},
+	{Name = "Murder Mystery 2", Id = 142823291},
+	{Name = "Arsenal", Id = 286090429},
+	{Name = "Natural Disaster Survival", Id = 189707},
+	{Name = "Tower of Hell", Id = 1962086868},
+	{Name = "BedWars", Id = 6872265039},
+	{Name = "Adopt Me!", Id = 920587237},
+	{Name = "Blade Ball", Id = 13772394625},
+	{Name = "Evade", Id = 9872472334}
+}
+
+local ColorList = {
+	{Name = "เขียว", Main = Color3_fromRGB(74, 222, 128), Core = Color3_fromRGB(22, 163, 74), Deep = Color3_fromRGB(8, 58, 24), Glow = Color3_fromRGB(220, 255, 230), Btn = Color3_fromRGB(22, 46, 36)},
+	{Name = "ฟ้า", Main = Color3_fromRGB(56, 189, 248), Core = Color3_fromRGB(2, 132, 199), Deep = Color3_fromRGB(12, 48, 92), Glow = Color3_fromRGB(215, 244, 255), Btn = Color3_fromRGB(24, 38, 56)},
+	{Name = "แดง", Main = Color3_fromRGB(220, 20, 20), Core = Color3_fromRGB(160, 0, 0), Deep = Color3_fromRGB(70, 0, 0), Glow = Color3_fromRGB(255, 110, 90), Btn = Color3_fromRGB(48, 16, 16)},
+	{Name = "ทอง", Main = Color3_fromRGB(251, 191, 36), Core = Color3_fromRGB(217, 119, 6), Deep = Color3_fromRGB(96, 52, 8), Glow = Color3_fromRGB(255, 245, 205), Btn = Color3_fromRGB(46, 36, 18)},
+	{Name = "ม่วง", Main = Color3_fromRGB(192, 132, 252), Core = Color3_fromRGB(126, 34, 206), Deep = Color3_fromRGB(56, 16, 96), Glow = Color3_fromRGB(242, 226, 255), Btn = Color3_fromRGB(36, 24, 54)},
+	{Name = "ส้ม", Main = Color3_fromRGB(251, 146, 60), Core = Color3_fromRGB(234, 88, 12), Deep = Color3_fromRGB(110, 42, 8), Glow = Color3_fromRGB(255, 237, 213), Btn = Color3_fromRGB(48, 30, 18)},
+	{Name = "ชมพู", Main = Color3_fromRGB(244, 114, 182), Core = Color3_fromRGB(219, 39, 119), Deep = Color3_fromRGB(104, 18, 58), Glow = Color3_fromRGB(252, 231, 243), Btn = Color3_fromRGB(48, 22, 38)},
+	{Name = "เขียวมิ้นต์", Main = Color3_fromRGB(45, 212, 191), Core = Color3_fromRGB(13, 148, 136), Deep = Color3_fromRGB(10, 68, 64), Glow = Color3_fromRGB(204, 251, 241), Btn = Color3_fromRGB(20, 44, 42)},
+	{Name = "น้ำเงินเข้ม", Main = Color3_fromRGB(96, 165, 250), Core = Color3_fromRGB(37, 99, 235), Deep = Color3_fromRGB(18, 38, 94), Glow = Color3_fromRGB(219, 234, 254), Btn = Color3_fromRGB(22, 32, 58)},
+	{Name = "เขียวมะกอก", Main = Color3_fromRGB(163, 230, 53), Core = Color3_fromRGB(101, 163, 13), Deep = Color3_fromRGB(48, 80, 8), Glow = Color3_fromRGB(236, 252, 203), Btn = Color3_fromRGB(32, 44, 18)},
+	{Name = "บานเย็น", Main = Color3_fromRGB(232, 121, 249), Core = Color3_fromRGB(192, 38, 211), Deep = Color3_fromRGB(88, 16, 102), Glow = Color3_fromRGB(250, 232, 255), Btn = Color3_fromRGB(44, 22, 52)},
+	{Name = "เงิน", Main = Color3_fromRGB(203, 213, 225), Core = Color3_fromRGB(100, 116, 139), Deep = Color3_fromRGB(38, 48, 64), Glow = Color3_fromRGB(248, 250, 252), Btn = Color3_fromRGB(32, 40, 54)}
+}
+
+-- ===== 3. Central Runtime State =====
+local S = {
+	ColorIdx = 1,
+	Portals = {nil, nil},
+	NextSlot = 1,
+	PendingMapTarget = nil,
+	TempWorldPin = nil,
+	ActiveMapPin = nil,
+	SelectedTargetPlayer = nil,
+	SelectedPlaceId = nil,
+	PendingTeleportPlaceId = nil,
+	PendingTeleportServerId = nil,
+	WatchedUsername = "",
+	TargetRiftEnabled = false,
+	MapScale = 0.45,
+	MapOffset = Vector2_new(0, 0),
+	MapParts = {},
+	MapTerrainTiles = {},
+	MapScanToken = 0,
+	IsWarping = false,
+	PortalCooldowns = {},
+	ControllerPulseEnabled = true,
+	PortalEffectsEnabled = true,
+	MapTerrainEnabled = true,
+	PortalSize = 7.6,
+	SuckRange = 4.0,
+	NextActivationAt = 0,
+	ThumbCache = {},
+	DeviceGlowParts = {},
+	ControllerCores = {},
+	GunDisplayLabel = nil,
+	MuzzleFlashLight = nil,
+	MuzzleOriginPart = nil,
+	MuzzleSparkEmitter = nil,
+	RecoilStartTime = -10,
+	RecoilDuration = 0.24,
+	LastMotorOffset = {},
+	LastMotorWritten = {},
+	ActiveTouches = {},
+	IsPanning = false,
+	PanStartPt = Vector2_new(0, 0),
+	PanStartOffset = Vector2_new(0, 0),
+	WasMultiTouch = false,
+	PinchActive = false,
+	PinchStartScale = 0.45,
+	PinchWorldAnchor = Vector2_new(0, 0),
+	FallbackStartDist = nil,
+	FallbackStartScale = 0.45,
+	FallbackWorldAnchor = Vector2_new(0, 0),
+	PowerImmortalEnabled = false,
+	PowerNormalDeathCFrame = nil,
+	PowerVoidRespawn = false,
+	PowerLastGroundCFrame = nil,
+	DockCollapsed = false,
+}
+
+local UI = {}
+local ActiveTool = nil
+local ActiveHandle = nil
+
+-- [PERF] ตารางความเร็วหมุนวงแหวนพรีคอมพิวท์ไว้นอก RenderStepped เพื่อลด GC Allocation
+local VORTEX_SPEEDS = {215, -160, 295, 130, 215, -160, 295, 130}
+
+-- ===== 4. Audio & Utility Helpers =====
+local function PlaySoundCue(kind, parentObj)
+	if not ShootSoundId or ShootSoundId == "" then return end
+	local targetParent = parentObj or Folder
+	local snd = Instance_new("Sound")
+	snd.RollOffMode = Enum.RollOffMode.Linear
+	snd.RollOffMaxDistance = 90
+	snd.SoundId = ShootSoundId
+	if kind == "shoot" then
+		snd.PlaybackSpeed = 1.25
+		snd.Volume = 0.8
+	elseif kind == "open" then
+		snd.PlaybackSpeed = 1.0
+		snd.Volume = 0.9
+	elseif kind == "close" then
+		snd.PlaybackSpeed = 0.85
+		snd.Volume = 0.85
+	elseif kind == "warp" then
+		snd.PlaybackSpeed = 1.15
+		snd.Volume = 0.95
+	else
+		snd.PlaybackSpeed = 1.0
+		snd.Volume = 0.8
+	end
+	snd.Parent = targetParent
+	snd:Play()
+	task_spawn(function()
+		local waited = 0
+		while snd and snd.Parent and waited < 8 do
+			if snd.TimeLength and snd.TimeLength > 0 and snd.TimePosition >= snd.TimeLength - 0.05 then
+				break
+			end
+			task_wait(0.15)
+			waited += 0.15
+		end
+		task_wait(0.2)
+		if snd and snd.Parent then snd:Destroy() end
+	end)
+end
+
+local function GetSafeTopOffset()
+	local topY = 58
+	local ok1, topInset = pcall(function() return GuiService.TopbarInset end)
+	if ok1 and topInset and topInset.Max.Y > 0 then topY = math_max(topY, topInset.Max.Y) end
+	local ok2, tl = pcall(function() return GuiService:GetGuiInset() end)
+	if ok2 and tl and tl.Y > 0 then topY = math_max(topY, tl.Y) end
+	return topY + 8
+end
+
+local function ClearRecoilTracking()
+	for motor, lastO in pairs(S.LastMotorOffset) do
+		if motor and motor.Parent and S.LastMotorWritten[motor] then
+			motor.Transform = motor.Transform * lastO:Inverse()
+		end
+	end
+	S.LastMotorOffset = {}
+	S.LastMotorWritten = {}
+end
+
+local function NotifyStatus(msg, col)
+	if not UI.StatusBanner then return end
+	UI.StatusBanner.Text = msg
+	UI.StatusBanner.TextColor3 = Color3_fromRGB(248, 250, 252)
+	UI.SBStroke.Color = col or Color3_fromRGB(148, 163, 184)
+	UI.StatusBanner.Visible = true
+	task_delay(2.6, function()
+		if UI.StatusBanner and UI.StatusBanner.Text == msg then
+			UI.StatusBanner.Visible = false
+		end
+	end)
+end
+
+local function PlayGreenStaticAfterWarp()
+	if not UI.StaticOverlay then return end
+	local col = ColorList[S.ColorIdx]
+	UI.StaticOverlay.Visible = true
+	UI.StaticOverlay.BackgroundColor3 = col.Main
+	UI.StaticOverlay.BackgroundTransparency = 0.34
+	for _, bar in ipairs(UI.StaticBars) do
+		bar.Position = UDim2_new(math_random(-14, 14) * 0.01, 0, math_random(0, 96) * 0.01, 0)
+		bar.BackgroundColor3 = (math_random(1, 2) == 1) and col.Glow or col.Core
+		bar.BackgroundTransparency = math_random(20, 75) * 0.01
+	end
+	TweenService:Create(UI.StaticOverlay, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		BackgroundTransparency = 1
+	}):Play()
+	task_delay(0.26, function()
+		if UI.StaticOverlay then UI.StaticOverlay.Visible = false end
+	end)
+end
+
+local function UpdateGunDisplayReadout()
+	if not S.GunDisplayLabel or not S.GunDisplayLabel.Parent then return end
+	local c = ColorList[S.ColorIdx]
+	local cnt = (S.Portals[1] and S.Portals[1].Model and S.Portals[1].Model.Parent and 1 or 0)
+		+ (S.Portals[2] and S.Portals[2].Model and S.Portals[2].Model.Parent and 1 or 0)
+	local tag = S.PendingTeleportPlaceId and ("X-" .. tostring(S.PendingTeleportPlaceId % 1000))
+		or (S.TargetRiftEnabled and "TRK" or "C-137")
+	S.GunDisplayLabel.Text = tag .. " [" .. tostring(cnt) .. "/2]"
+	S.GunDisplayLabel.TextColor3 = c.Glow
+end
+
+local function UpdateClearLabel()
+	local cnt = (S.Portals[1] and S.Portals[1].Model and S.Portals[1].Model.Parent and 1 or 0)
+		+ (S.Portals[2] and S.Portals[2].Model and S.Portals[2].Model.Parent and 1 or 0)
+	if UI.ClearBtn then
+		UI.ClearBtn.Text = "ล้าง (" .. tostring(cnt) .. "/2)"
+	end
+	UpdateGunDisplayReadout()
+end
+
+-- ===== 5. Rick-Style One-Handed Portal Gun Builder =====
+local function BuildGunTool(targetBackpack)
+	S.DeviceGlowParts = {}
+	S.ControllerCores = {}
+	S.GunDisplayLabel = nil
+	S.MuzzleFlashLight = nil
+	S.MuzzleOriginPart = nil
+	S.MuzzleSparkEmitter = nil
+
+	-- ล้าง Tool เก่าเฉพาะของ LocalPlayer ไม่ไปยุ่งกับผู้เล่นอื่น
+	if targetBackpack then
+		for _, t in ipairs({"PortalController", "PortalGun"}) do
+			local old = targetBackpack:FindFirstChild(t)
+			if old then old:Destroy() end
+		end
+	end
+	if LP.Character then
+		for _, t in ipairs({"PortalController", "PortalGun"}) do
+			local old = LP.Character:FindFirstChild(t)
+			if old then old:Destroy() end
+		end
+	end
+
+	local tool = Instance_new("Tool")
+	tool.Name = "PortalController"
+	tool.ToolTip = "Interdimensional Portal Gun (C-137)"
+	tool.RequiresHandle = true
+	-- [GUN ERGONOMICS] จัดตำแหน่งจับมือเดียวแบบปืนพกพาสไตล์ Rick กระชับพอดีมือ
+	tool.Grip = CFrame_new(0, -0.14, 0.22)
+
+	local handle = Instance_new("Part")
+	handle.Name = "Handle"
+	handle.Size = Vector3_new(0.24, 0.50, 0.28)
+	handle.Color = Color3_fromRGB(28, 32, 40)
+	handle.Material = Enum.Material.SmoothPlastic
+	handle.Transparency = 1
+	handle.CanCollide = false
+	handle.CanTouch = false
+	handle.CanQuery = false
+	handle.Massless = true
+	handle.Parent = tool
+
+	local c0 = ColorList[S.ColorIdx]
+	local Metal = Enum.Material.Metal
+	local Smooth = Enum.Material.SmoothPlastic
+	local Neon = Enum.Material.Neon
+	local Glass = Enum.Material.Glass
+
+	local CeramicWhite = Color3_fromRGB(236, 240, 245)
+	local CeramicShade = Color3_fromRGB(205, 212, 222)
+	local DarkGrip = Color3_fromRGB(22, 26, 34)
+	local Titanium = Color3_fromRGB(64, 74, 92)
+	local ChromeTrim = Color3_fromRGB(154, 166, 184)
+
+	local function GunPart(name, size, color, mat, x, y, z, role, shape, rot, transp)
+		local part = Instance_new("Part")
+		part.Name = name
+		part.Size = size
+		part.Shape = shape or Enum.PartType.Block
+		part.Color = color
+		part.Material = mat
+		part.Transparency = transp or 0
+		part.CanCollide = false
+		part.CanTouch = false
+		part.CanQuery = false
+		part.Massless = true
+		part.CFrame = handle.CFrame * (CFrame_new(x, y, z) * (rot or CFrame_new()))
+		part.Parent = tool
+		local weld = Instance_new("WeldConstraint")
+		weld.Part0 = handle
+		weld.Part1 = part
+		weld.Parent = handle
+		if role then table.insert(S.DeviceGlowParts, {Part = part, Role = role}) end
+		return part
+	end
+
+	-- โครงปืนหลักสีขาวด้านสไตล์ Rick (กระชับมือเดียว)
+	GunPart("RickBodyUpper", Vector3_new(0.32, 0.26, 0.96), CeramicWhite, Smooth, 0, 0.16, -0.34)
+	GunPart("RickBodyBevelTop", Vector3_new(0.26, 0.08, 0.88), CeramicShade, Smooth, 0, 0.30, -0.34)
+	GunPart("RickUnderFrame", Vector3_new(0.26, 0.11, 0.84), Titanium, Metal, 0, 0.01, -0.36)
+	GunPart("RearCapPlate", Vector3_new(0.30, 0.24, 0.10), Titanium, Metal, 0, 0.16, 0.16)
+	GunPart("RearIndicatorLED", Vector3_new(0.14, 0.06, 0.04), c0.Main, Neon, 0, 0.20, 0.21, "Main")
+
+	-- ด้ามจับมือเดียวเอียงกระชับ + ร่องกันลื่น + ฝาปิดท้ายด้าม
+	GunPart("ErgoGripCore", Vector3_new(0.24, 0.52, 0.25), DarkGrip, Smooth, 0, -0.22, -0.14, nil, nil, CFrame_Angles(math_rad(-16), 0, 0))
+	GunPart("GripBackstrap", Vector3_new(0.20, 0.44, 0.08), Titanium, Metal, 0, -0.21, -0.04, nil, nil, CFrame_Angles(math_rad(-16), 0, 0))
+	GunPart("GripPommelCap", Vector3_new(0.26, 0.06, 0.28), ChromeTrim, Metal, 0, -0.47, -0.07, nil, nil, CFrame_Angles(math_rad(-16), 0, 0))
+	GunPart("TriggerGuard", Vector3_new(0.06, 0.14, 0.20), Titanium, Metal, 0, -0.07, -0.34)
+	GunPart("TriggerLever", Vector3_new(0.04, 0.10, 0.04), ChromeTrim, Metal, 0, -0.06, -0.29, nil, nil, CFrame_Angles(math_rad(18), 0, 0))
+
+	-- หลอดแก้วบรรจุของเหลวพลังงานมิติบนตัวปืน (เอกลักษณ์ Rick)
+	GunPart("FluidBaseCollar", Vector3_new(0.08, 0.26, 0.26), Titanium, Metal, 0, 0.34, -0.44, nil, Enum.PartType.Cylinder, CFrame_Angles(0, 0, math_rad(90)))
+	GunPart("FluidGlassChamber", Vector3_new(0.32, 0.23, 0.23), Color3_fromRGB(220, 250, 235), Glass, 0, 0.51, -0.44, nil, Enum.PartType.Cylinder, CFrame_Angles(0, 0, math_rad(90)), 0.56)
+	local fluidCore = GunPart("FluidPlasmaCore", Vector3_new(0.26, 0.15, 0.15), c0.Main, Neon, 0, 0.51, -0.44, "Main", Enum.PartType.Cylinder, CFrame_Angles(0, 0, math_rad(90)), 0.10)
+	local fluidNucleus = GunPart("FluidGlowOrb", Vector3_new(0.11, 0.11, 0.11), c0.Glow, Neon, 0, 0.51, -0.44, "Glow", Enum.PartType.Ball)
+	table.insert(S.ControllerCores, fluidCore)
+	table.insert(S.ControllerCores, fluidNucleus)
+	GunPart("FluidTopDome", Vector3_new(0.19, 0.19, 0.19), Color3_fromRGB(220, 250, 235), Glass, 0, 0.66, -0.44, nil, Enum.PartType.Ball, nil, 0.56)
+	GunPart("FluidTopCap", Vector3_new(0.05, 0.14, 0.14), ChromeTrim, Metal, 0, 0.74, -0.44, nil, Enum.PartType.Cylinder, CFrame_Angles(0, 0, math_rad(90)))
+
+	local fluidLight = Instance_new("PointLight")
+	fluidLight.Name = "FluidChamberLight"
+	fluidLight.Color = c0.Main
+	fluidLight.Brightness = 1.6
+	fluidLight.Range = 5.5
+	fluidLight.Parent = fluidCore
+	table.insert(S.DeviceGlowParts, {Part = fluidLight, Role = "Main", IsLight = true})
+
+	-- จอดิจิทัลบอกรหัสมิติบนสันปืน (C-137)
+	local displayHousing = GunPart("DimensionMeterBase", Vector3_new(0.26, 0.09, 0.24), DarkGrip, Metal, 0, 0.34, -0.10, nil, nil, CFrame_Angles(math_rad(18), 0, 0))
+	local screenGui = Instance_new("SurfaceGui")
+	screenGui.Name = "DimensionScreen"
+	screenGui.Face = Enum.NormalId.Top
+	screenGui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+	screenGui.CanvasSize = Vector2_new(160, 80)
+	screenGui.LightInfluence = 0.1
+	screenGui.Brightness = 2.0
+	screenGui.Parent = displayHousing
+
+	local screenBg = Instance_new("Frame")
+	screenBg.Size = UDim2_new(1, 0, 1, 0)
+	screenBg.BackgroundColor3 = Color3_fromRGB(8, 18, 14)
+	screenBg.BorderSizePixel = 0
+	screenBg.Parent = screenGui
+
+	local screenLabel = Instance_new("TextLabel")
+	screenLabel.Size = UDim2_new(1, -8, 1, -8)
+	screenLabel.Position = UDim2_new(0, 4, 0, 4)
+	screenLabel.BackgroundTransparency = 1
+	screenLabel.Font = Enum.Font.Code
+	screenLabel.TextScaled = true
+	screenLabel.Text = "C-137 [0/2]"
+	screenLabel.TextColor3 = c0.Glow
+	screenLabel.Parent = screenBg
+	S.GunDisplayLabel = screenLabel
+
+	-- ลำกล้องและปากกระบอก 3 แฉก (3-Prong Emitter Claws)
+	GunPart("EmitterCollar", Vector3_new(0.14, 0.30, 0.30), Titanium, Metal, 0, 0.16, -0.88, nil, Enum.PartType.Cylinder, CFrame_Angles(0, math_rad(90), 0))
+	GunPart("EmitterCrown", Vector3_new(0.08, 0.34, 0.34), ChromeTrim, Metal, 0, 0.16, -0.96, nil, Enum.PartType.Cylinder, CFrame_Angles(0, math_rad(90), 0))
+	local muzzleAperture = GunPart("MuzzleEnergyAperture", Vector3_new(0.06, 0.22, 0.22), c0.Main, Neon, 0, 0.16, -1.01, "Main", Enum.PartType.Cylinder, CFrame_Angles(0, math_rad(90), 0))
+	local muzzleCore = GunPart("MuzzleInnerCore", Vector3_new(0.12, 0.12, 0.12), c0.Glow, Neon, 0, 0.16, -1.03, "Glow", Enum.PartType.Ball)
+	table.insert(S.ControllerCores, muzzleCore)
+	S.MuzzleOriginPart = muzzleAperture
+
+	-- แสงปากกระบอก + สะเก็ดไฟตอนยิง
+	local muzzleLight = Instance_new("PointLight")
+	muzzleLight.Name = "MuzzleFlashLight"
+	muzzleLight.Color = c0.Main
+	muzzleLight.Brightness = 0
+	muzzleLight.Range = 16
+	muzzleLight.Enabled = false
+	muzzleLight.Parent = muzzleAperture
+	S.MuzzleFlashLight = muzzleLight
+
+	local muzzleSpark = Instance_new("ParticleEmitter")
+	muzzleSpark.Name = "MuzzleSparks"
+	muzzleSpark.Color = ColorSequence.new(c0.Glow, c0.Main)
+	muzzleSpark.LightEmission = 1
+	muzzleSpark.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.28), NumberSequenceKeypoint.new(1, 0)})
+	muzzleSpark.Transparency = NumberSequence.new(0, 1)
+	muzzleSpark.Lifetime = NumberRange.new(0.12, 0.24)
+	muzzleSpark.Speed = NumberRange.new(10, 22)
+	muzzleSpark.SpreadAngle = Vector2_new(35, 35)
+	muzzleSpark.EmissionDirection = Enum.NormalId.Front
+	muzzleSpark.Enabled = false
+	muzzleSpark.Parent = muzzleAperture
+	S.MuzzleSparkEmitter = muzzleSpark
+	table.insert(S.DeviceGlowParts, {Part = muzzleSpark, Role = "Main", IsParticle = true})
+
+	-- ก้ามปล่อยพลังงาน 3 แฉกรอบปากกระบอก (มุม 90, 210, 330 องศา)
+	for idx, deg in ipairs({90, 210, 330}) do
+		local rad = math_rad(deg)
+		local ox = math_cos(rad) * 0.16
+		local oy = 0.16 + math_sin(rad) * 0.16
+		local rotZ = CFrame_Angles(0, 0, rad - math_rad(90))
+		GunPart("EmitterProng_" .. idx, Vector3_new(0.05, 0.08, 0.22), ChromeTrim, Metal, ox, oy, -1.04, nil, nil, rotZ)
+		local tip = GunPart("EmitterTip_" .. idx, Vector3_new(0.06, 0.06, 0.06), c0.Glow, Neon, ox * 1.06, 0.16 + math_sin(rad) * 0.17, -1.16, "Glow", Enum.PartType.Ball)
+		table.insert(S.ControllerCores, tip)
+	end
+
+	-- แผงข้างระบายความร้อนและท่อนำพลังงาน 2 ข้าง
+	for _, side in ipairs({1, -1}) do
+		GunPart("SideVentPlate_" .. side, Vector3_new(0.03, 0.14, 0.46), Titanium, Metal, 0.17 * side, 0.16, -0.42)
+		GunPart("SidePowerLine_" .. side, Vector3_new(0.025, 0.035, 0.62), c0.Main, Neon, 0.18 * side, 0.20, -0.44, "Main")
+		GunPart("SideMicroNode_" .. side, Vector3_new(0.05, 0.10, 0.10), c0.Glow, Neon, 0.19 * side, 0.15, -0.68, "Glow", Enum.PartType.Cylinder, CFrame_Angles(0, 0, math_rad(90)))
+		GunPart("GripGlowAccent_" .. side, Vector3_new(0.03, 0.34, 0.04), c0.Main, Neon, 0.13 * side, -0.22, -0.15, "Main", nil, CFrame_Angles(math_rad(-16), 0, 0))
+	end
+
+	tool.Equipped:Connect(function()
+		if UI.HUD then UI.HUD.Visible = true end
+		Folder:SetAttribute("ControllerEquipped", true)
+		SyncState("ControllerEquipped", {Equipped = true})
+		UpdateGunDisplayReadout()
+	end)
+
+	tool.Unequipped:Connect(function()
+		ClearRecoilTracking()
+		if UI.HUD then UI.HUD.Visible = false end
+		if UI.MapBackdrop then UI.MapBackdrop.Visible = false end
+		if UI.RiftFrame then UI.RiftFrame.Visible = false end
+		if UI.SettingsFrame then UI.SettingsFrame.Visible = false end
+		if UI.PowerFrame then UI.PowerFrame.Visible = false end
+		Folder:SetAttribute("ControllerEquipped", false)
+		SyncState("ControllerEquipped", {Equipped = false})
+	end)
+
+	tool.Parent = targetBackpack
+	ActiveTool = tool
+	ActiveHandle = handle
+end
+
+-- ===== 6. Compact Ergonomic HUD & Modals (Single-Pass Build) =====
+do
+	local c0 = ColorList[1]
+	local SGui = Instance_new("ScreenGui")
+	SGui.Name = "PortalControllerSystem"
+	SGui.ResetOnSpawn = false
+	SGui.IgnoreGuiInset = true
+	SGui.DisplayOrder = 20
+	SGui.Parent = PGui
+	UI.SGui = SGui
+
+	local HUD = Instance_new("Frame")
+	HUD.Name = "HUD"
+	HUD.Size = UDim2_new(1, 0, 1, 0)
+	HUD.BackgroundTransparency = 1
+	HUD.Visible = false
+	HUD.Parent = SGui
+	UI.HUD = HUD
+
+	-- แฟลชคลื่นมิติตอนวาร์ป
+	local StaticOverlay = Instance_new("Frame")
+	StaticOverlay.Name = "GreenStaticFlash"
+	StaticOverlay.Size = UDim2_new(1, 0, 1, 0)
+	StaticOverlay.BackgroundColor3 = c0.Main
+	StaticOverlay.BackgroundTransparency = 1
+	StaticOverlay.BorderSizePixel = 0
+	StaticOverlay.Visible = false
+	StaticOverlay.ZIndex = 90
+	StaticOverlay.Parent = SGui
+	UI.StaticOverlay = StaticOverlay
+
+	local StaticNoiseHolder = Instance_new("Frame")
+	StaticNoiseHolder.Size = UDim2_new(1, 0, 1, 0)
+	StaticNoiseHolder.BackgroundTransparency = 1
+	StaticNoiseHolder.ClipsDescendants = true
+	StaticNoiseHolder.Parent = StaticOverlay
+
+	UI.StaticBars = {}
+	for i = 1, 18 do
+		local bar = Instance_new("Frame")
+		bar.Size = UDim2_new(1, 0, 0, math_random(3, 12))
+		bar.Position = UDim2_new(0, 0, (i - 1) / 18, 0)
+		bar.BackgroundColor3 = (i % 2 == 0) and c0.Glow or c0.Core
+		bar.BackgroundTransparency = 0.35
+		bar.BorderSizePixel = 0
+		bar.Parent = StaticNoiseHolder
+		table.insert(UI.StaticBars, bar)
+	end
+
+	-- แถบแจ้งเตือนสถานะ (กะทัดรัดไม่บังจอ)
+	local StatusBanner = Instance_new("TextLabel")
+	StatusBanner.Name = "StatusBanner"
+	StatusBanner.AnchorPoint = Vector2_new(0.5, 0)
+	StatusBanner.Position = UDim2_new(0.5, 0, 0, GetSafeTopOffset())
+	StatusBanner.Size = UDim2_new(0, 310, 0, 30)
+	StatusBanner.BackgroundColor3 = Color3_fromRGB(15, 23, 42)
+	StatusBanner.BackgroundTransparency = 0.1
+	StatusBanner.Text = ""
+	StatusBanner.TextColor3 = Color3_fromRGB(248, 250, 252)
+	StatusBanner.Font = Enum.Font.GothamBold
+	StatusBanner.TextSize = 11
+	StatusBanner.Visible = false
+	StatusBanner.ZIndex = 60
+	StatusBanner.Parent = SGui
+	Instance_new("UICorner", StatusBanner).CornerRadius = UDim_new(0, 8)
+	local SBStroke = Instance_new("UIStroke")
+	SBStroke.Color = Color3_fromRGB(148, 163, 184)
+	SBStroke.Thickness = 1.2
+	SBStroke.Parent = StatusBanner
+	UI.StatusBanner = StatusBanner
+	UI.SBStroke = SBStroke
+
+	-- เป้าเล็งศูนย์กลางแบบกะทัดรัด (54x54)
+	local Crosshair = Instance_new("Frame")
+	Crosshair.Name = "Crosshair"
+	Crosshair.Size = UDim2_new(0, 54, 0, 54)
+	Crosshair.Position = UDim2_new(0.5, -27, 0.5, -27)
+	Crosshair.BackgroundTransparency = 1
+	Crosshair.Parent = HUD
+
+	local RingOuter = Instance_new("Frame")
+	RingOuter.Size = UDim2_new(1, 0, 1, 0)
+	RingOuter.BackgroundTransparency = 1
+	RingOuter.Parent = Crosshair
+	Instance_new("UICorner", RingOuter).CornerRadius = UDim_new(1, 0)
+	UI.RingStroke = Instance_new("UIStroke")
+	UI.RingStroke.Color = c0.Main
+	UI.RingStroke.Thickness = 1.6
+	UI.RingStroke.Transparency = 0.25
+	UI.RingStroke.Parent = RingOuter
+
+	UI.CenterDot = Instance_new("Frame")
+	UI.CenterDot.Size = UDim2_new(0, 5, 0, 5)
+	UI.CenterDot.Position = UDim2_new(0.5, -2.5, 0.5, -2.5)
+	UI.CenterDot.BackgroundColor3 = c0.Glow
+	UI.CenterDot.BorderSizePixel = 0
+	UI.CenterDot.Parent = Crosshair
+	Instance_new("UICorner", UI.CenterDot).CornerRadius = UDim_new(1, 0)
+
+	local function MakeTick(w, h, x, y)
+		local f = Instance_new("Frame")
+		f.Size = UDim2_new(0, w, 0, h)
+		f.Position = UDim2_new(0, x, 0, y)
+		f.BackgroundColor3 = c0.Main
+		f.BorderSizePixel = 0
+		f.Parent = Crosshair
+		return f
+	end
+	UI.TTop = MakeTick(2, 7, 26, 2)
+	UI.TBot = MakeTick(2, 7, 26, 45)
+	UI.TLeft = MakeTick(7, 2, 2, 26)
+	UI.TRight = MakeTick(7, 2, 45, 26)
+
+	-- [COMPACT HUD] แผงปุ่มขนาดเล็ก 2 คอลัมน์เรียงชิดกันมุมขวาบน + ปุ่มย่อ/ขยาย (ประหยัดพื้นที่จอ)
+	local DockWrapper = Instance_new("Frame")
+	DockWrapper.Name = "CompactDockWrapper"
+	DockWrapper.AnchorPoint = Vector2_new(1, 0)
+	DockWrapper.Position = UDim2_new(1, -10, 0, GetSafeTopOffset())
+	DockWrapper.Size = UDim2_new(0, 188, 0, 114)
+	DockWrapper.BackgroundTransparency = 1
+	DockWrapper.Parent = HUD
+	UI.DockWrapper = DockWrapper
+
+	local DockHeader = Instance_new("TextButton")
+	DockHeader.Name = "DockToggleBtn"
+	DockHeader.Size = UDim2_new(1, 0, 0, 22)
+	DockHeader.Position = UDim2_new(0, 0, 0, 0)
+	DockHeader.BackgroundColor3 = Color3_fromRGB(15, 23, 42)
+	DockHeader.BackgroundTransparency = 0.12
+	DockHeader.Text = "เมนูควบคุม  [−]"
+	DockHeader.TextColor3 = Color3_fromRGB(203, 213, 225)
+	DockHeader.Font = Enum.Font.GothamBold
+	DockHeader.TextSize = 10
+	DockHeader.Parent = DockWrapper
+	Instance_new("UICorner", DockHeader).CornerRadius = UDim_new(0, 6)
+	local hdrStroke = Instance_new("UIStroke")
+	hdrStroke.Color = Color3_fromRGB(71, 85, 105)
+	hdrStroke.Thickness = 1
+	hdrStroke.Parent = DockHeader
+	UI.DockHeader = DockHeader
+
+	local ControlDock = Instance_new("Frame")
+	ControlDock.Name = "ControlDock"
+	ControlDock.Position = UDim2_new(0, 0, 0, 26)
+	ControlDock.Size = UDim2_new(1, 0, 0, 88)
+	ControlDock.BackgroundTransparency = 1
+	ControlDock.Parent = DockWrapper
+	UI.ControlDock = ControlDock
+
+	local DockGrid = Instance_new("UIGridLayout")
+	DockGrid.CellSize = UDim2_fromOffset(92, 26)
+	DockGrid.CellPadding = UDim2_fromOffset(4, 4)
+	DockGrid.FillDirection = Enum.FillDirection.Horizontal
+	DockGrid.HorizontalAlignment = Enum.HorizontalAlignment.Right
+	DockGrid.SortOrder = Enum.SortOrder.LayoutOrder
+	DockGrid.Parent = ControlDock
+
+	local function MakeDockBtn(order, name, text, bg, textCol, strokeCol)
+		local b = Instance_new("TextButton")
+		b.Name = name
+		b.LayoutOrder = order
+		b.BackgroundColor3 = bg
+		b.BackgroundTransparency = 0.08
+		b.Text = text
+		b.TextColor3 = textCol
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 10
+		b.AutoButtonColor = true
+		b.Parent = ControlDock
+		Instance_new("UICorner", b).CornerRadius = UDim_new(0, 6)
+		local st = Instance_new("UIStroke")
+		st.Color = strokeCol
+		st.Thickness = 1
+		st.Parent = b
+		return b
+	end
+
+	UI.OpenMapBtn = MakeDockBtn(1, "OpenMapBtn", "แผนที่", Color3_fromRGB(24, 32, 48), Color3_fromRGB(241, 245, 249), Color3_fromRGB(71, 85, 105))
+	UI.DimPanelBtn = MakeDockBtn(2, "DimPanelBtn", "มิติ/วาป", Color3_fromRGB(24, 32, 48), Color3_fromRGB(241, 245, 249), Color3_fromRGB(71, 85, 105))
+	UI.ColorBtn = MakeDockBtn(3, "ColorBtn", "สี: เขียว", Color3_fromRGB(24, 32, 48), Color3_fromRGB(241, 245, 249), Color3_fromRGB(71, 85, 105))
+	UI.ClearBtn = MakeDockBtn(4, "ClearBtn", "ล้าง (0/2)", Color3_fromRGB(45, 28, 34), Color3_fromRGB(248, 250, 252), Color3_fromRGB(127, 29, 29))
+	UI.SettingsBtn = MakeDockBtn(5, "SettingsBtn", "ตั้งค่า", Color3_fromRGB(24, 32, 48), Color3_fromRGB(241, 245, 249), Color3_fromRGB(71, 85, 105))
+	UI.PowerBtn = MakeDockBtn(6, "PowerBtn", "พลังอมตะ", Color3_fromRGB(24, 32, 48), Color3_fromRGB(241, 245, 249), Color3_fromRGB(71, 85, 105))
+
+	DockHeader.MouseButton1Click:Connect(function()
+		S.DockCollapsed = not S.DockCollapsed
+		ControlDock.Visible = not S.DockCollapsed
+		DockHeader.Text = S.DockCollapsed and "เมนูควบคุม  [+]" or "เมนูควบคุม  [−]"
+	end)
+
+	-- [ERGONOMIC FIRE BUTTON] ปุ่มยิงกึ่งกลางค่อนขวา (ไม่ใช่ขอบล่างสุด ไม่ใช่ขอบบนสุด กดด้วยนิ้วโป้งได้ทันที)
+	local PortalActionBtn = Instance_new("TextButton")
+	PortalActionBtn.Name = "ActivatePortalBtn"
+	PortalActionBtn.AnchorPoint = Vector2_new(1, 0.5)
+	PortalActionBtn.Size = UDim2_new(0, 68, 0, 68)
+	PortalActionBtn.Position = UDim2_new(1, -18, 0.56, 0)
+	PortalActionBtn.BackgroundColor3 = c0.Btn
+	PortalActionBtn.BackgroundTransparency = 0.08
+	PortalActionBtn.Text = "ยิง"
+	PortalActionBtn.TextColor3 = Color3_fromRGB(248, 250, 252)
+	PortalActionBtn.Font = Enum.Font.GothamBlack
+	PortalActionBtn.TextSize = 16
+	PortalActionBtn.Parent = HUD
+	Instance_new("UICorner", PortalActionBtn).CornerRadius = UDim_new(1, 0)
+	local S1 = Instance_new("UIStroke")
+	S1.Color = c0.Main
+	S1.Thickness = 2
+	S1.Parent = PortalActionBtn
+	UI.PortalActionBtn = PortalActionBtn
+	UI.ShootBtnStroke = S1
+
+	-- ปุ่มเข้าประตู (แสดงเมื่ออยู่ใกล้ประตู — ติด ScreenGui โดยตรง กดได้แม้ไม่ได้ถือปืน)
+	local EnterPortalBtn = Instance_new("TextButton")
+	EnterPortalBtn.Name = "EnterPortalBtn"
+	EnterPortalBtn.AnchorPoint = Vector2_new(0.5, 1)
+	EnterPortalBtn.Size = UDim2_new(0, 144, 0, 40)
+	EnterPortalBtn.Position = UDim2_new(0.5, 0, 1, -86)
+	EnterPortalBtn.BackgroundColor3 = Color3_fromRGB(22, 163, 74)
+	EnterPortalBtn.Text = "เข้าประตูมิติ"
+	EnterPortalBtn.TextColor3 = Color3_fromRGB(248, 250, 252)
+	EnterPortalBtn.Font = Enum.Font.GothamBlack
+	EnterPortalBtn.TextSize = 14
+	EnterPortalBtn.Visible = false
+	EnterPortalBtn.ZIndex = 80
+	EnterPortalBtn.Parent = SGui
+	Instance_new("UICorner", EnterPortalBtn).CornerRadius = UDim_new(0, 10)
+	local ES = Instance_new("UIStroke")
+	ES.Color = Color3_fromRGB(74, 222, 128)
+	ES.Thickness = 2
+	ES.Parent = EnterPortalBtn
+	UI.EnterPortalBtn = EnterPortalBtn
+	UI.NearPortalEntry = nil
+end
+
+-- ===== 7. Rift / Cross-Place / Player Target Modal =====
+do
+	local RiftFrame = Instance_new("Frame")
+	RiftFrame.Name = "RiftWindow"
+	RiftFrame.AnchorPoint = Vector2_new(0.5, 0.5)
+	RiftFrame.Size = UDim2_new(0.90, 0, 0, 350)
+	RiftFrame.Position = UDim2_new(0.5, 0, 0.48, 0)
+	RiftFrame.BackgroundColor3 = Color3_fromRGB(20, 25, 36)
+	RiftFrame.BorderSizePixel = 0
+	RiftFrame.Active = true
+	RiftFrame.Visible = false
+	RiftFrame.ZIndex = 45
+	RiftFrame.Parent = UI.SGui
+	Instance_new("UICorner", RiftFrame).CornerRadius = UDim_new(0, 12)
+	local SRift = Instance_new("UIStroke")
+	SRift.Color = Color3_fromRGB(100, 116, 139)
+	SRift.Thickness = 1.5
+	SRift.Parent = RiftFrame
+	UI.RiftFrame = RiftFrame
+
+	local RiftTitle = Instance_new("TextLabel")
+	RiftTitle.Size = UDim2_new(1, -60, 0, 32)
+	RiftTitle.Position = UDim2_new(0, 14, 0, 8)
+	RiftTitle.BackgroundTransparency = 1
+	RiftTitle.Text = "ตั้งค่าประตูข้ามมิติและวาป"
+	RiftTitle.TextColor3 = Color3_fromRGB(248, 250, 252)
+	RiftTitle.Font = Enum.Font.GothamBlack
+	RiftTitle.TextXAlignment = Enum.TextXAlignment.Left
+	RiftTitle.TextSize = 13
+	RiftTitle.ZIndex = 46
+	RiftTitle.Parent = RiftFrame
+
+	local RiftCloseBtn = Instance_new("TextButton")
+	RiftCloseBtn.Size = UDim2_new(0, 30, 0, 30)
+	RiftCloseBtn.Position = UDim2_new(1, -40, 0, 8)
+	RiftCloseBtn.BackgroundColor3 = Color3_fromRGB(153, 27, 27)
+	RiftCloseBtn.Text = "X"
+	RiftCloseBtn.TextColor3 = Color3_fromRGB(255, 255, 255)
+	RiftCloseBtn.Font = Enum.Font.GothamBold
+	RiftCloseBtn.TextSize = 14
+	RiftCloseBtn.ZIndex = 46
+	RiftCloseBtn.Parent = RiftFrame
+	Instance_new("UICorner", RiftCloseBtn).CornerRadius = UDim_new(0, 8)
+	UI.RiftCloseBtn = RiftCloseBtn
+
+	local PlaceBox = Instance_new("TextBox")
+	PlaceBox.Size = UDim2_new(0.43, 0, 0, 32)
+	PlaceBox.Position = UDim2_new(0.03, 0, 0, 46)
+	PlaceBox.BackgroundColor3 = Color3_fromRGB(30, 38, 56)
+	PlaceBox.PlaceholderText = "ชื่อเกม / PlaceId / Roblox URL"
+	PlaceBox.Text = ""
+	PlaceBox.TextColor3 = Color3_fromRGB(248, 250, 252)
+	PlaceBox.PlaceholderColor3 = Color3_fromRGB(148, 163, 184)
+	PlaceBox.Font = Enum.Font.GothamBold
+	PlaceBox.TextSize = 11
+	PlaceBox.ClearTextOnFocus = false
+	PlaceBox.ZIndex = 46
+	PlaceBox.Parent = RiftFrame
+	Instance_new("UICorner", PlaceBox).CornerRadius = UDim_new(0, 8)
+	UI.PlaceBox = PlaceBox
+
+	local ServerBox = Instance_new("TextBox")
+	ServerBox.Size = UDim2_new(0.32, 0, 0, 32)
+	ServerBox.Position = UDim2_new(0.48, 0, 0, 46)
+	ServerBox.BackgroundColor3 = Color3_fromRGB(30, 38, 56)
+	ServerBox.PlaceholderText = "JobId (ไม่บังคับ)"
+	ServerBox.Text = ""
+	ServerBox.TextColor3 = Color3_fromRGB(248, 250, 252)
+	ServerBox.PlaceholderColor3 = Color3_fromRGB(148, 163, 184)
+	ServerBox.Font = Enum.Font.GothamBold
+	ServerBox.TextSize = 10
+	ServerBox.ClearTextOnFocus = false
+	ServerBox.ZIndex = 46
+	ServerBox.Parent = RiftFrame
+	Instance_new("UICorner", ServerBox).CornerRadius = UDim_new(0, 8)
+	UI.ServerBox = ServerBox
+
+	local MarkServerBtn = Instance_new("TextButton")
+	MarkServerBtn.Size = UDim2_new(0.17, 0, 0, 32)
+	MarkServerBtn.Position = UDim2_new(0.81, 0, 0, 46)
+	MarkServerBtn.BackgroundColor3 = Color3_fromRGB(22, 101, 52)
+	MarkServerBtn.Text = "MARK"
+	MarkServerBtn.TextColor3 = Color3_fromRGB(248, 250, 252)
+	MarkServerBtn.Font = Enum.Font.GothamBlack
+	MarkServerBtn.TextSize = 10
+	MarkServerBtn.ZIndex = 46
+	MarkServerBtn.Parent = RiftFrame
+	Instance_new("UICorner", MarkServerBtn).CornerRadius = UDim_new(0, 8)
+	UI.MarkServerBtn = MarkServerBtn
+
+	local MapList = Instance_new("ScrollingFrame")
+	MapList.Size = UDim2_new(0.94, 0, 0, 82)
+	MapList.Position = UDim2_new(0.03, 0, 0, 84)
+	MapList.BackgroundColor3 = Color3_fromRGB(26, 33, 48)
+	MapList.ScrollBarThickness = 4
+	MapList.CanvasSize = UDim2_new(0, 0, 0, 0)
+	MapList.ZIndex = 46
+	MapList.Parent = RiftFrame
+	Instance_new("UICorner", MapList).CornerRadius = UDim_new(0, 8)
+	Instance_new("UIListLayout", MapList).Padding = UDim_new(0, 4)
+	UI.MapList = MapList
+
+	local TargetBox = Instance_new("TextBox")
+	TargetBox.Size = UDim2_new(0.42, 0, 0, 32)
+	TargetBox.Position = UDim2_new(0.03, 0, 0, 174)
+	TargetBox.BackgroundColor3 = Color3_fromRGB(30, 38, 56)
+	TargetBox.PlaceholderText = "ชื่อผู้เล่น..."
+	TargetBox.Text = ""
+	TargetBox.TextColor3 = Color3_fromRGB(248, 250, 252)
+	TargetBox.PlaceholderColor3 = Color3_fromRGB(148, 163, 184)
+	TargetBox.Font = Enum.Font.GothamBold
+	TargetBox.TextSize = 11
+	TargetBox.ClearTextOnFocus = false
+	TargetBox.ZIndex = 46
+	TargetBox.Parent = RiftFrame
+	Instance_new("UICorner", TargetBox).CornerRadius = UDim_new(0, 8)
+	UI.TargetBox = TargetBox
+
+	local TpPlayerBtn = Instance_new("TextButton")
+	TpPlayerBtn.Size = UDim2_new(0.25, 0, 0, 32)
+	TpPlayerBtn.Position = UDim2_new(0.47, 0, 0, 174)
+	TpPlayerBtn.BackgroundColor3 = Color3_fromRGB(22, 101, 52)
+	TpPlayerBtn.Text = "ล็อกประตู"
+	TpPlayerBtn.TextColor3 = Color3_fromRGB(248, 250, 252)
+	TpPlayerBtn.Font = Enum.Font.GothamBold
+	TpPlayerBtn.TextSize = 11
+	TpPlayerBtn.ZIndex = 46
+	TpPlayerBtn.Parent = RiftFrame
+	Instance_new("UICorner", TpPlayerBtn).CornerRadius = UDim_new(0, 8)
+	UI.TpPlayerBtn = TpPlayerBtn
+
+	local ClearNamesBtn = Instance_new("TextButton")
+	ClearNamesBtn.Size = UDim2_new(0.23, 0, 0, 32)
+	ClearNamesBtn.Position = UDim2_new(0.74, 0, 0, 174)
+	ClearNamesBtn.BackgroundColor3 = Color3_fromRGB(71, 85, 105)
+	ClearNamesBtn.Text = "เคลียร์ชื่อ"
+	ClearNamesBtn.TextColor3 = Color3_fromRGB(248, 250, 252)
+	ClearNamesBtn.Font = Enum.Font.GothamBold
+	ClearNamesBtn.TextSize = 11
+	ClearNamesBtn.ZIndex = 46
+	ClearNamesBtn.Parent = RiftFrame
+	Instance_new("UICorner", ClearNamesBtn).CornerRadius = UDim_new(0, 8)
+	UI.ClearNamesBtn = ClearNamesBtn
+
+	local PlayerList = Instance_new("ScrollingFrame")
+	PlayerList.Size = UDim2_new(0.94, 0, 0, 126)
+	PlayerList.Position = UDim2_new(0.03, 0, 0, 214)
+	PlayerList.BackgroundColor3 = Color3_fromRGB(26, 33, 48)
+	PlayerList.ScrollBarThickness = 4
+	PlayerList.CanvasSize = UDim2_new(0, 0, 0, 0)
+	PlayerList.ZIndex = 46
+	PlayerList.Parent = RiftFrame
+	Instance_new("UICorner", PlayerList).CornerRadius = UDim_new(0, 8)
+	Instance_new("UIListLayout", PlayerList).Padding = UDim_new(0, 4)
+	UI.PlayerList = PlayerList
+end
+
+-- ===== 8. Interactive 2D World Map Modal =====
+do
+	local MapBackdrop = Instance_new("TextButton")
+	MapBackdrop.Name = "MapBackdrop"
+	MapBackdrop.Size = UDim2_new(1, 0, 1, 0)
+	MapBackdrop.BackgroundColor3 = Color3_fromRGB(0, 0, 0)
+	MapBackdrop.BackgroundTransparency = 0.45
+	MapBackdrop.Text = ""
+	MapBackdrop.AutoButtonColor = false
+	MapBackdrop.Active = true
+	MapBackdrop.Modal = true
+	MapBackdrop.Visible = false
+	MapBackdrop.ZIndex = 30
+	MapBackdrop.Parent = UI.SGui
+	UI.MapBackdrop = MapBackdrop
+
+	local MapFrame = Instance_new("Frame")
+	MapFrame.Name = "MapWindow"
+	MapFrame.AnchorPoint = Vector2_new(0.5, 0.5)
+	MapFrame.Size = UDim2_new(0.86, 0, 0.70, 0)
+	MapFrame.Position = UDim2_new(0.5, 0, 0.48, 0)
+	MapFrame.BackgroundColor3 = Color3_fromRGB(16, 20, 28)
+	MapFrame.BorderSizePixel = 0
+	MapFrame.ClipsDescendants = true
+	MapFrame.Active = true
+	MapFrame.ZIndex = 31
+	MapFrame.Parent = MapBackdrop
+	Instance_new("UICorner", MapFrame).CornerRadius = UDim_new(0, 12)
+	local SMap = Instance_new("UIStroke")
+	SMap.Color = Color3_fromRGB(100, 116, 139)
+	SMap.Thickness = 1.5
+	SMap.Parent = MapFrame
+	UI.MapFrame = MapFrame
+
+	local MapCanvas = Instance_new("Frame")
+	MapCanvas.Name = "Canvas"
+	MapCanvas.Size = UDim2_new(1, 0, 1, 0)
+	MapCanvas.BackgroundTransparency = 1
+	MapCanvas.ZIndex = 32
+	MapCanvas.Parent = MapFrame
+
+	local MapWorldContainer = Instance_new("Frame")
+	MapWorldContainer.Name = "WorldContainer"
+	MapWorldContainer.Size = UDim2_fromOffset(0, 0)
+	MapWorldContainer.Position = UDim2_fromOffset(0, 0)
+	MapWorldContainer.BackgroundTransparency = 1
+	MapWorldContainer.ZIndex = 32
+	MapWorldContainer.Parent = MapCanvas
+	UI.MapWorldContainer = MapWorldContainer
+
+	local MapWorldScale = Instance_new("UIScale")
+	MapWorldScale.Scale = S.MapScale
+	MapWorldScale.Parent = MapWorldContainer
+	UI.MapWorldScale = MapWorldScale
+
+	local MapEmptyLabel = Instance_new("TextLabel")
+	MapEmptyLabel.Name = "MapEmptyLabel"
+	MapEmptyLabel.AnchorPoint = Vector2_new(0.5, 0.5)
+	MapEmptyLabel.Position = UDim2_new(0.5, 0, 0.5, 0)
+	MapEmptyLabel.Size = UDim2_new(0.82, 0, 0, 42)
+	MapEmptyLabel.BackgroundColor3 = Color3_fromRGB(20, 25, 36)
+	MapEmptyLabel.BackgroundTransparency = 0.18
+	MapEmptyLabel.Text = "กำลังอ่านข้อมูลแผนที่..."
+	MapEmptyLabel.TextColor3 = Color3_fromRGB(203, 213, 225)
+	MapEmptyLabel.Font = Enum.Font.GothamBold
+	MapEmptyLabel.TextSize = 12
+	MapEmptyLabel.Visible = false
+	MapEmptyLabel.ZIndex = 36
+	MapEmptyLabel.Parent = MapFrame
+	Instance_new("UICorner", MapEmptyLabel).CornerRadius = UDim_new(0, 8)
+	UI.MapEmptyLabel = MapEmptyLabel
+
+	local MapCatcher = Instance_new("TextButton")
+	MapCatcher.Name = "MapCatcher"
+	MapCatcher.Size = UDim2_new(1, 0, 1, 0)
+	MapCatcher.BackgroundTransparency = 1
+	MapCatcher.Text = ""
+	MapCatcher.AutoButtonColor = false
+	MapCatcher.Active = true
+	MapCatcher.Modal = true
+	MapCatcher.ZIndex = 35
+	MapCatcher.Parent = MapFrame
+	UI.MapCatcher = MapCatcher
+
+	local PlayerDot = Instance_new("Frame")
+	PlayerDot.Size = UDim2_new(0, 14, 0, 14)
+	PlayerDot.AnchorPoint = Vector2_new(0.5, 0.5)
+	PlayerDot.BackgroundColor3 = Color3_fromRGB(74, 222, 128)
+	PlayerDot.ZIndex = 38
+	PlayerDot.Parent = MapCanvas
+	Instance_new("UICorner", PlayerDot).CornerRadius = UDim_new(1, 0)
+	local PS = Instance_new("UIStroke")
+	PS.Color = Color3_fromRGB(255, 255, 255)
+	PS.Thickness = 2
+	PS.Parent = PlayerDot
+	UI.PlayerDot = PlayerDot
+
+	local function MakePortalDot(col, txt)
+		local f = Instance_new("TextLabel")
+		f.Size = UDim2_new(0, 20, 0, 20)
+		f.AnchorPoint = Vector2_new(0.5, 0.5)
+		f.BackgroundColor3 = col
+		f.Text = txt
+		f.TextColor3 = Color3_fromRGB(255, 255, 255)
+		f.Font = Enum.Font.GothamBlack
+		f.TextSize = 11
+		f.Visible = false
+		f.ZIndex = 37
+		f.Parent = MapCanvas
+		Instance_new("UICorner", f).CornerRadius = UDim_new(1, 0)
+		local st = Instance_new("UIStroke")
+		st.Color = Color3_fromRGB(255, 255, 255)
+		st.Thickness = 1.5
+		st.Parent = f
+		return f
+	end
+	UI.PortalDot1 = MakePortalDot(Color3_fromRGB(34, 197, 94), "1")
+	UI.PortalDot2 = MakePortalDot(Color3_fromRGB(249, 115, 22), "2")
+
+	local PinIcon = Instance_new("TextLabel")
+	PinIcon.Size = UDim2_new(0, 22, 0, 22)
+	PinIcon.AnchorPoint = Vector2_new(0.5, 0.5)
+	PinIcon.BackgroundColor3 = Color3_fromRGB(251, 191, 36)
+	PinIcon.Text = "1"
+	PinIcon.TextColor3 = Color3_fromRGB(15, 23, 42)
+	PinIcon.Font = Enum.Font.GothamBlack
+	PinIcon.TextSize = 12
+	PinIcon.Visible = false
+	PinIcon.ZIndex = 39
+	PinIcon.Parent = MapCanvas
+	Instance_new("UICorner", PinIcon).CornerRadius = UDim_new(1, 0)
+	local S2 = Instance_new("UIStroke")
+	S2.Color = Color3_fromRGB(255, 255, 255)
+	S2.Thickness = 2
+	S2.Parent = PinIcon
+	UI.PinIcon = PinIcon
+
+	local MapHint = Instance_new("TextLabel")
+	MapHint.AnchorPoint = Vector2_new(0.5, 0)
+	MapHint.Position = UDim2_new(0.5, 0, 0, 8)
+	MapHint.Size = UDim2_new(0, 250, 0, 24)
+	MapHint.BackgroundColor3 = Color3_fromRGB(20, 25, 36)
+	MapHint.BackgroundTransparency = 0.15
+	MapHint.Text = "ลาก 1 นิ้ว | ซูม 2 นิ้ว | แตะปักหมุด"
+	MapHint.TextColor3 = Color3_fromRGB(241, 245, 249)
+	MapHint.Font = Enum.Font.GothamBold
+	MapHint.TextSize = 10
+	MapHint.ZIndex = 42
+	MapHint.Parent = MapFrame
+	Instance_new("UICorner", MapHint).CornerRadius = UDim_new(0, 6)
+
+	local ConfirmBtn = Instance_new("TextButton")
+	ConfirmBtn.AnchorPoint = Vector2_new(0.5, 1)
+	ConfirmBtn.Size = UDim2_new(0, 176, 0, 36)
+	ConfirmBtn.Position = UDim2_new(0.5, 0, 1, -10)
+	ConfirmBtn.BackgroundColor3 = Color3_fromRGB(22, 163, 74)
+	ConfirmBtn.Text = "ยืนยันจุดหมาย (1)"
+	ConfirmBtn.TextColor3 = Color3_fromRGB(248, 250, 252)
+	ConfirmBtn.Font = Enum.Font.GothamBold
+	ConfirmBtn.TextSize = 13
+	ConfirmBtn.ZIndex = 42
+	ConfirmBtn.Parent = MapFrame
+	Instance_new("UICorner", ConfirmBtn).CornerRadius = UDim_new(0, 8)
+	UI.ConfirmBtn = ConfirmBtn
+
+	local CloseBtn = Instance_new("TextButton")
+	CloseBtn.Size = UDim2_new(0, 34, 0, 34)
+	CloseBtn.Position = UDim2_new(1, -42, 0, 8)
+	CloseBtn.BackgroundColor3 = Color3_fromRGB(153, 27, 27)
+	CloseBtn.Text = "X"
+	CloseBtn.TextColor3 = Color3_fromRGB(255, 255, 255)
+	CloseBtn.Font = Enum.Font.GothamBold
+	CloseBtn.TextSize = 15
+	CloseBtn.ZIndex = 42
+	CloseBtn.Parent = MapFrame
+	Instance_new("UICorner", CloseBtn).CornerRadius = UDim_new(0, 8)
+	UI.CloseBtn = CloseBtn
+
+	local function MakeMapCtl(txt, yPos, col)
+		local b = Instance_new("TextButton")
+		b.Size = UDim2_new(0, 34, 0, 34)
+		b.Position = UDim2_new(0, 10, 0, yPos)
+		b.BackgroundColor3 = Color3_fromRGB(30, 38, 54)
+		b.Text = txt
+		b.TextColor3 = col
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 18
+		b.ZIndex = 42
+		b.Parent = MapFrame
+		Instance_new("UICorner", b).CornerRadius = UDim_new(0, 8)
+		return b
+	end
+	UI.ZoomIn = MakeMapCtl("+", 10, Color3_fromRGB(248, 250, 252))
+	UI.ZoomOut = MakeMapCtl("-", 50, Color3_fromRGB(248, 250, 252))
+	UI.CenterBtn = MakeMapCtl("O", 90, Color3_fromRGB(226, 232, 240))
+end
+
+-- ===== 9. Settings Modal (Unlimited Size & Separated Suck Range) =====
+do
+	local SettingsFrame = Instance_new("Frame")
+	SettingsFrame.Name = "SettingsFrame"
+	SettingsFrame.AnchorPoint = Vector2_new(0.5, 0.5)
+	SettingsFrame.Position = UDim2_new(0.5, 0, 0.48, 0)
+	SettingsFrame.Size = UDim2_new(0.84, 0, 0, 326)
+	SettingsFrame.BackgroundColor3 = Color3_fromRGB(20, 25, 36)
+	SettingsFrame.BorderSizePixel = 0
+	SettingsFrame.Visible = false
+	SettingsFrame.ZIndex = 65
+	SettingsFrame.Parent = UI.SGui
+	Instance_new("UICorner", SettingsFrame).CornerRadius = UDim_new(0, 12)
+	local SettingsStroke = Instance_new("UIStroke")
+	SettingsStroke.Color = Color3_fromRGB(100, 116, 139)
+	SettingsStroke.Thickness = 1.5
+	SettingsStroke.Parent = SettingsFrame
+	UI.SettingsFrame = SettingsFrame
+
+	local SettingsTitle = Instance_new("TextLabel")
+	SettingsTitle.Size = UDim2_new(1, -58, 0, 32)
+	SettingsTitle.Position = UDim2_new(0, 14, 0, 8)
+	SettingsTitle.BackgroundTransparency = 1
+	SettingsTitle.Text = "ตั้งค่าระบบประตูมิติ"
+	SettingsTitle.TextColor3 = Color3_fromRGB(248, 250, 252)
+	SettingsTitle.Font = Enum.Font.GothamBlack
+	SettingsTitle.TextSize = 13
+	SettingsTitle.TextXAlignment = Enum.TextXAlignment.Left
+	SettingsTitle.ZIndex = 66
+	SettingsTitle.Parent = SettingsFrame
+
+	local SettingsClose = Instance_new("TextButton")
+	SettingsClose.Size = UDim2_new(0, 30, 0, 30)
+	SettingsClose.Position = UDim2_new(1, -40, 0, 8)
+	SettingsClose.BackgroundColor3 = Color3_fromRGB(153, 27, 27)
+	SettingsClose.Text = "X"
+	SettingsClose.TextColor3 = Color3_fromRGB(255, 255, 255)
+	SettingsClose.Font = Enum.Font.GothamBold
+	SettingsClose.TextSize = 14
+	SettingsClose.ZIndex = 66
+	SettingsClose.Parent = SettingsFrame
+	Instance_new("UICorner", SettingsClose).CornerRadius = UDim_new(0, 8)
+	UI.SettingsClose = SettingsClose
+
+	local function MakeSettingToggle(name, y)
+		local b = Instance_new("TextButton")
+		b.Name = name
+		b.Size = UDim2_new(1, -28, 0, 34)
+		b.Position = UDim2_new(0, 14, 0, y)
+		b.BackgroundColor3 = Color3_fromRGB(30, 38, 56)
+		b.TextColor3 = Color3_fromRGB(248, 250, 252)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 12
+		b.ZIndex = 66
+		b.Parent = SettingsFrame
+		Instance_new("UICorner", b).CornerRadius = UDim_new(0, 8)
+		return b
+	end
+	UI.DevicePulseToggle = MakeSettingToggle("DevicePulseToggle", 46)
+	UI.EffectsToggle = MakeSettingToggle("EffectsToggle", 86)
+	UI.TerrainToggle = MakeSettingToggle("TerrainToggle", 126)
+
+	local SizeLabel = Instance_new("TextLabel")
+	SizeLabel.Name = "PortalSizeLabel"
+	SizeLabel.Size = UDim2_new(1, -28, 0, 20)
+	SizeLabel.Position = UDim2_new(0, 14, 0, 170)
+	SizeLabel.BackgroundTransparency = 1
+	SizeLabel.Text = "ขนาดประตูมิติ (ใส่ตัวเลขได้ไม่จำกัด)"
+	SizeLabel.TextColor3 = Color3_fromRGB(248, 250, 252)
+	SizeLabel.Font = Enum.Font.GothamBold
+	SizeLabel.TextSize = 11
+	SizeLabel.TextXAlignment = Enum.TextXAlignment.Left
+	SizeLabel.ZIndex = 66
+	SizeLabel.Parent = SettingsFrame
+	UI.PortalSizeLabel = SizeLabel
+
+	local SizeBox = Instance_new("TextBox")
+	SizeBox.Name = "PortalSizeBox"
+	SizeBox.Size = UDim2_new(0.55, 0, 0, 32)
+	SizeBox.Position = UDim2_new(0, 14, 0, 194)
+	SizeBox.BackgroundColor3 = Color3_fromRGB(30, 38, 56)
+	SizeBox.Text = tostring(S.PortalSize or 7.6)
+	SizeBox.PlaceholderText = "ใส่เลขเท่าไหร่ก็ได้ ไม่จำกัด"
+	SizeBox.TextColor3 = Color3_fromRGB(248, 250, 252)
+	SizeBox.PlaceholderColor3 = Color3_fromRGB(148, 163, 184)
+	SizeBox.Font = Enum.Font.GothamBold
+	SizeBox.TextSize = 13
+	SizeBox.ClearTextOnFocus = false
+	SizeBox.ZIndex = 66
+	SizeBox.Parent = SettingsFrame
+	Instance_new("UICorner", SizeBox).CornerRadius = UDim_new(0, 8)
+	UI.PortalSizeBox = SizeBox
+
+	local SizeApplyBtn = Instance_new("TextButton")
+	SizeApplyBtn.Name = "PortalSizeApply"
+	SizeApplyBtn.Size = UDim2_new(0.35, 0, 0, 32)
+	SizeApplyBtn.Position = UDim2_new(0.62, 0, 0, 194)
+	SizeApplyBtn.BackgroundColor3 = Color3_fromRGB(22, 163, 74)
+	SizeApplyBtn.Text = "ใช้ขนาด"
+	SizeApplyBtn.TextColor3 = Color3_fromRGB(248, 250, 252)
+	SizeApplyBtn.Font = Enum.Font.GothamBold
+	SizeApplyBtn.TextSize = 12
+	SizeApplyBtn.ZIndex = 66
+	SizeApplyBtn.Parent = SettingsFrame
+	Instance_new("UICorner", SizeApplyBtn).CornerRadius = UDim_new(0, 8)
+	UI.PortalSizeApply = SizeApplyBtn
+
+	local function ApplyPortalSize(raw)
+		local n = tonumber(raw)
+		if not n or n ~= n or n == math.huge or n == -math.huge then
+			NotifyStatus("ใส่ตัวเลขขนาดให้ถูกต้อง", Color3_fromRGB(248, 113, 113))
+			SizeBox.Text = tostring(S.PortalSize or 7.6)
+			return
+		end
+		if n < 0.5 then n = 0.5 end
+		S.PortalSize = n
+		SizeBox.Text = tostring(n)
+		SizeLabel.Text = "ขนาดประตูมิติ: " .. tostring(n) .. " (ไม่จำกัด)"
+		for _, entry in pairs(S.Portals) do
+			if entry and entry.Model and entry.Model.Parent and entry.IsOpen then
+				local surf = entry.Model:FindFirstChild("PortalSurface")
+				if surf then
+					TweenService:Create(surf, TweenInfo.new(0.18), {
+						Size = Vector3_new(n, n, 0.05)
+					}):Play()
+				end
+				local trig = entry.Model:FindFirstChild("PortalTrigger")
+				if trig and trig:IsA("BasePart") then
+					local r = math_max(3.0, S.SuckRange or 4)
+					trig.Size = Vector3_new(math_max(3.5, r * 0.9), r * 2.0, r * 2.0)
+				end
+			end
+		end
+		NotifyStatus("ตั้งขนาดประตูเป็น " .. tostring(n) .. " แล้ว", Color3_fromRGB(74, 222, 128))
+	end
+	UI.ApplyPortalSize = ApplyPortalSize
+
+	SizeApplyBtn.MouseButton1Click:Connect(function() ApplyPortalSize(SizeBox.Text) end)
+	SizeBox.FocusLost:Connect(function(enter) if enter then ApplyPortalSize(SizeBox.Text) end end)
+
+	local SuckLabel = Instance_new("TextLabel")
+	SuckLabel.Name = "SuckRangeLabel"
+	SuckLabel.Size = UDim2_new(1, -28, 0, 20)
+	SuckLabel.Position = UDim2_new(0, 14, 0, 238)
+	SuckLabel.BackgroundTransparency = 1
+	SuckLabel.Text = "ระยะดูดเข้าประตู (แยกจากขนาด ไม่จำกัด)"
+	SuckLabel.TextColor3 = Color3_fromRGB(248, 250, 252)
+	SuckLabel.Font = Enum.Font.GothamBold
+	SuckLabel.TextSize = 11
+	SuckLabel.TextXAlignment = Enum.TextXAlignment.Left
+	SuckLabel.ZIndex = 66
+	SuckLabel.Parent = SettingsFrame
+	UI.SuckRangeLabel = SuckLabel
+
+	local SuckBox = Instance_new("TextBox")
+	SuckBox.Name = "SuckRangeBox"
+	SuckBox.Size = UDim2_new(0.55, 0, 0, 32)
+	SuckBox.Position = UDim2_new(0, 14, 0, 262)
+	SuckBox.BackgroundColor3 = Color3_fromRGB(30, 38, 56)
+	SuckBox.Text = tostring(S.SuckRange or 4)
+	SuckBox.PlaceholderText = "เช่น 3 / 4 / 10 / เท่าไหร่ก็ได้"
+	SuckBox.TextColor3 = Color3_fromRGB(248, 250, 252)
+	SuckBox.PlaceholderColor3 = Color3_fromRGB(148, 163, 184)
+	SuckBox.Font = Enum.Font.GothamBold
+	SuckBox.TextSize = 13
+	SuckBox.ClearTextOnFocus = false
+	SuckBox.ZIndex = 66
+	SuckBox.Parent = SettingsFrame
+	Instance_new("UICorner", SuckBox).CornerRadius = UDim_new(0, 8)
+	UI.SuckRangeBox = SuckBox
+
+	local SuckApplyBtn = Instance_new("TextButton")
+	SuckApplyBtn.Name = "SuckRangeApply"
+	SuckApplyBtn.Size = UDim2_new(0.35, 0, 0, 32)
+	SuckApplyBtn.Position = UDim2_new(0.62, 0, 0, 262)
+	SuckApplyBtn.BackgroundColor3 = Color3_fromRGB(37, 99, 235)
+	SuckApplyBtn.Text = "ใช้ระยะดูด"
+	SuckApplyBtn.TextColor3 = Color3_fromRGB(248, 250, 252)
+	SuckApplyBtn.Font = Enum.Font.GothamBold
+	SuckApplyBtn.TextSize = 12
+	SuckApplyBtn.ZIndex = 66
+	SuckApplyBtn.Parent = SettingsFrame
+	Instance_new("UICorner", SuckApplyBtn).CornerRadius = UDim_new(0, 8)
+
+	local function ApplySuckRange(raw)
+		local n = tonumber(raw)
+		if not n or n ~= n or n == math.huge or n == -math.huge then
+			NotifyStatus("ใส่ตัวเลขระยะดูดให้ถูกต้อง", Color3_fromRGB(248, 113, 113))
+			SuckBox.Text = tostring(S.SuckRange or 4)
+			return
+		end
+		if n < 0.5 then n = 0.5 end
+		S.SuckRange = n
+		SuckBox.Text = tostring(n)
+		SuckLabel.Text = "ระยะดูดเข้าประตู: " .. tostring(n) .. " (ไม่จำกัด)"
+		for _, entry in pairs(S.Portals) do
+			if entry and entry.Model and entry.Model.Parent then
+				local trig = entry.Model:FindFirstChild("PortalTrigger")
+				if trig and trig:IsA("BasePart") then
+					trig.Size = Vector3_new(math_max(3.5, n * 0.9), n * 2.0, n * 2.0)
+				end
+			end
+		end
+		NotifyStatus("ตั้งระยะดูดเป็น " .. tostring(n) .. " แล้ว", Color3_fromRGB(56, 189, 248))
+	end
+	UI.ApplySuckRange = ApplySuckRange
+
+	SuckApplyBtn.MouseButton1Click:Connect(function() ApplySuckRange(SuckBox.Text) end)
+	SuckBox.FocusLost:Connect(function(enter) if enter then ApplySuckRange(SuckBox.Text) end end)
+end
+
+-- ===== 10. Portal VFX, Close Animation, Recolor & Surface Math =====
+local function BuildSurfaceBasis(normal)
+	normal = normal.Magnitude > 0.01 and normal.Unit or Vector3_new(0, 1, 0)
+	local upRef = math_abs(normal.Y) > 0.92 and Vector3_new(0, 0, -1) or Vector3_new(0, 1, 0)
+	local zAxis = normal:Cross(upRef).Unit
+	local yAxis = zAxis:Cross(normal).Unit
+	return normal, upRef, yAxis, zAxis
+end
+
+-- [VFX] คลื่นช็อกเวฟวงแหวนพลังงานตอนเปิด/ปิดประตู
+local function SpawnPortalShockwave(pos, normal, col, maxScale)
+	if not S.PortalEffectsEnabled then return end
+	local n, upRef = BuildSurfaceBasis(normal)
+	local zVec = -n
+	local xVec = upRef:Cross(zVec).Unit
+	local yVec = zVec:Cross(xVec).Unit
+
+	local wave = Instance_new("Part")
+	wave.Name = "PortalShockwave"
+	wave.Shape = Enum.PartType.Cylinder
+	wave.Size = Vector3_new(0.06, 1.2, 1.2)
+	wave.Material = Enum.Material.Neon
+	wave.Color = col.Glow
+	wave.Transparency = 0.25
+	wave.Anchored = true
+	wave.CanCollide = false
+	wave.CanTouch = false
+	wave.CanQuery = false
+	wave.CFrame = CFrame_fromMatrix(pos + n * 0.08, n, yVec, xVec)
+	wave.Parent = Folder
+
+	local targetSz = Vector3_new(0.04, maxScale or 10.5, maxScale or 10.5)
+	local tw = TweenService:Create(wave, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = targetSz,
+		Transparency = 1
+	})
+	tw:Play()
+	tw.Completed:Connect(function()
+		if wave and wave.Parent then wave:Destroy() end
+	end)
+end
+
+local function ClosePortalAnimated(idx)
+	local p = S.Portals[idx]
+	S.Portals[idx] = nil
+	Folder:SetAttribute("Portal" .. tostring(idx) .. "Pos", nil)
+	UpdateClearLabel()
+	if not p or not p.Model or not p.Model.Parent then return end
+	PlaySoundCue("close", p.Model)
+	local model = p.Model
+	local surf = model:FindFirstChild("PortalSurface")
+	local trig = model:FindFirstChild("PortalTrigger")
+	if trig then
+		trig.CanTouch = false
+		trig:SetAttribute("GateReady", false)
+		pcall(function() trig:Destroy() end)
+	end
+	if surf then
+		local col = ColorList[S.ColorIdx]
+		SpawnPortalShockwave(p.Pos, p.Normal, col, (S.PortalSize or 7.6) * 1.15)
+		for _, obj in ipairs(surf:GetDescendants()) do
+			if obj:IsA("ParticleEmitter") then
+				obj.Rate = math_max(8, obj.Rate * 0.4)
+			elseif obj:IsA("Frame") and (obj.Name:find("Swirl") or obj.Name == "FleckHolder") then
+				task_spawn(function()
+					local t0 = os_clock()
+					local prev = t0
+					while obj and obj.Parent and (os_clock() - t0) < 0.36 do
+						local now = os_clock()
+						obj.Rotation = (obj.Rotation + 720 * (now - prev)) % 360
+						prev = now
+						RunService.Heartbeat:Wait()
+					end
+				end)
+			end
+		end
+		TweenService:Create(surf, TweenInfo.new(0.34, Enum.EasingStyle.Back, Enum.EasingDirection.In), {
+			Size = Vector3_new(0.10, 0.10, 0.04)
+		}):Play()
+		local burst = Instance_new("ParticleEmitter")
+		burst.Color = ColorSequence.new(col.Glow, col.Main)
+		burst.LightEmission = 1
+		burst.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.75), NumberSequenceKeypoint.new(1, 0)})
+		burst.Transparency = NumberSequence.new(0, 1)
+		burst.Lifetime = NumberRange.new(0.25, 0.45)
+		burst.Speed = NumberRange.new(10, 20)
+		burst.SpreadAngle = Vector2_new(180, 180)
+		burst.Parent = surf
+		burst:Emit(24)
+	end
+	task_delay(0.38, function()
+		if model and model.Parent then model:Destroy() end
+	end)
+end
+
+local function RecolorPortalEntry(entry, c)
+	if not entry or not entry.Model or not entry.Model.Parent then return end
+	for _, d in ipairs(entry.Model:GetDescendants()) do
+		if d:IsA("ParticleEmitter") then
+			d.Color = ColorSequence.new(c.Glow, c.Main)
+		elseif d:IsA("PointLight") then
+			d.Color = c.Main
+		elseif d:IsA("UIStroke") then
+			if d.Name == "StrokeMain" then d.Color = c.Main
+			elseif d.Name == "StrokeCore" then d.Color = c.Core
+			elseif d.Name == "StrokeGlow" then d.Color = c.Glow end
+		elseif d:IsA("Frame") then
+			if d.Name == "SwirlBase" then d.BackgroundColor3 = c.Deep
+			elseif d.Name == "SwirlMidFill" then d.BackgroundColor3 = c.Core
+			elseif d.Name == "VortexEye" then d.BackgroundColor3 = c.Glow
+			elseif d.Name == "Fleck" then d.BackgroundColor3 = c.Glow
+			elseif d.Name == "FleckCore" then d.BackgroundColor3 = c.Main end
+		end
+	end
+end
+
+local function ApplyTheme()
+	local c = ColorList[S.ColorIdx]
+	for _, item in ipairs(S.DeviceGlowParts) do
+		if item.Part and item.Part.Parent then
+			if item.IsLight then
+				item.Part.Color = c[item.Role]
+			elseif item.IsParticle then
+				item.Part.Color = ColorSequence.new(c.Glow, c.Main)
+			else
+				item.Part.Color = c[item.Role]
+			end
+		end
+	end
+	if S.MuzzleFlashLight and S.MuzzleFlashLight.Parent then
+		S.MuzzleFlashLight.Color = c.Main
+	end
+	if UI.RingStroke then UI.RingStroke.Color = c.Main end
+	if UI.CenterDot then UI.CenterDot.BackgroundColor3 = c.Glow end
+	if UI.TTop then UI.TTop.BackgroundColor3 = c.Main end
+	if UI.TBot then UI.TBot.BackgroundColor3 = c.Main end
+	if UI.TLeft then UI.TLeft.BackgroundColor3 = c.Main end
+	if UI.TRight then UI.TRight.BackgroundColor3 = c.Main end
+	if UI.PortalActionBtn then UI.PortalActionBtn.BackgroundColor3 = c.Btn end
+	if UI.ShootBtnStroke then UI.ShootBtnStroke.Color = c.Main end
+	if UI.ColorBtn then UI.ColorBtn.Text = "สี: " .. c.Name end
+	RecolorPortalEntry(S.Portals[1], c)
+	RecolorPortalEntry(S.Portals[2], c)
+	UpdateGunDisplayReadout()
+	Folder:SetAttribute("ActiveColor", c.Name)
+	SyncState("ColorChanged", {Color = c.Name})
+end
+
+-- ===== 11. Map Directory & Player Tracking Helpers =====
+local function GetHeadThumb(userId)
+	if S.ThumbCache[userId] then return S.ThumbCache[userId] end
+	local ok, url = pcall(function()
+		return Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+	end)
+	if ok and url then
+		S.ThumbCache[userId] = url
+		return url
+	end
+	return ""
+end
+
+local function ResolveTargetPlaceId()
+	local cleanText = string.gsub(UI.PlaceBox.Text, "^%s*(.-)%s*$", "%1")
+	local directId = tonumber(cleanText)
+	if directId and directId > 0 and directId % 1 == 0 then return directId end
+	local urlId = string.match(cleanText, "roblox%.com/games/(%d+)")
+	if urlId then return tonumber(urlId) end
+	if S.SelectedPlaceId then return S.SelectedPlaceId end
+	local q = string.lower(UI.PlaceBox.Text)
+	if q ~= "" then
+		for _, item in ipairs(MapDirectory) do
+			if string.find(string.lower(item.Name), q, 1, true) then
+				return item.Id
+			end
+		end
+	end
+	return nil
+end
+
+local function RefreshMapButtons()
+	for _, ch in ipairs(UI.MapList:GetChildren()) do
+		if ch:IsA("TextButton") or ch.Name == "EmptyResult" then ch:Destroy() end
+	end
+	local q = string.lower(UI.PlaceBox.Text)
+	local totalH = 0
+	for _, item in ipairs(MapDirectory) do
+		local match = (q == "") or string.find(string.lower(item.Name), q, 1, true) or string.find(tostring(item.Id), q, 1, true)
+		if match then
+			local btn = Instance_new("TextButton")
+			btn.Size = UDim2_new(1, -8, 0, 26)
+			btn.BackgroundColor3 = (S.SelectedPlaceId == item.Id) and Color3_fromRGB(30, 64, 175) or Color3_fromRGB(34, 42, 60)
+			btn.Text = item.Name .. " [" .. tostring(item.Id) .. "]"
+			btn.TextColor3 = Color3_fromRGB(248, 250, 252)
+			btn.Font = Enum.Font.GothamBold
+			btn.TextSize = 11
+			btn.ZIndex = 47
+			btn.Parent = UI.MapList
+			Instance_new("UICorner", btn).CornerRadius = UDim_new(0, 6)
+			totalH += 30
+			btn.MouseButton1Click:Connect(function()
+				S.SelectedPlaceId = item.Id
+				UI.PlaceBox.Text = item.Name
+				RefreshMapButtons()
+			end)
+		end
+	end
+	if totalH == 0 then
+		local empty = Instance_new("TextLabel")
+		empty.Name = "EmptyResult"
+		empty.Size = UDim2_new(1, -8, 0, 26)
+		empty.BackgroundTransparency = 1
+		empty.Text = "ไม่พบเกมในรายการ — ใส่ PlaceId ได้"
+		empty.TextColor3 = Color3_fromRGB(148, 163, 184)
+		empty.Font = Enum.Font.Gotham
+		empty.TextSize = 11
+		empty.ZIndex = 47
+		empty.Parent = UI.MapList
+		totalH = 30
+	end
+	UI.MapList.CanvasSize = UDim2_new(0, 0, 0, totalH)
+end
+
+local function IsPlayerInCurrentMap(nameQuery)
+	if not nameQuery or nameQuery == "" then return nil end
+	local q = string.lower(nameQuery)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LP then
+			local nMatch = (string.lower(plr.Name) == q) or string.find(string.lower(plr.Name), q, 1, true)
+			local dMatch = (string.lower(plr.DisplayName) == q) or string.find(string.lower(plr.DisplayName), q, 1, true)
+			if (nMatch or dMatch) and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+				return plr
+			end
+		end
+	end
+	return nil
+end
+
+local function SetPortalOpenState(entry, isOpen)
+	if not entry or not entry.Model or not entry.Model.Parent then return end
+	local surf = entry.Model:FindFirstChild("PortalSurface")
+	local trig = entry.Model:FindFirstChild("PortalTrigger")
+	if surf then
+		for _, obj in ipairs(surf:GetDescendants()) do
+			if obj:IsA("ParticleEmitter") then
+				obj.Enabled = isOpen and S.PortalEffectsEnabled
+			elseif obj:IsA("SurfaceGui") then
+				obj.Enabled = isOpen
+			end
+		end
+		if isOpen then
+			local sz = S.PortalSize or 7.6
+			local suck = math_max(2.5, S.SuckRange or 4)
+			TweenService:Create(surf, TweenInfo.new(0.24, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+				Size = Vector3_new(sz, sz, 0.05)
+			}):Play()
+			if trig and trig:IsA("BasePart") then
+				trig.Size = Vector3_new(math_max(3.5, suck * 0.9), suck * 2.0, suck * 2.0)
+			end
+		else
+			TweenService:Create(surf, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+				Size = Vector3_new(0.2, 0.2, 0.05)
+			}):Play()
+		end
+	end
+	entry.IsOpen = isOpen
+	if trig and trig:IsA("BasePart") then trig:SetAttribute("GateReady", isOpen) end
+end
+
+local function RefreshPlayerButtons()
+	for _, ch in ipairs(UI.PlayerList:GetChildren()) do
+		if ch:IsA("TextButton") or ch.Name == "EmptyPlayers" then ch:Destroy() end
+	end
+	local q = string.lower(UI.TargetBox.Text)
+	local totalH = 0
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LP then
+			local match = (q == "") or string.find(string.lower(plr.Name), q, 1, true) or string.find(string.lower(plr.DisplayName), q, 1, true)
+			if match then
+				local btn = Instance_new("TextButton")
+				btn.Size = UDim2_new(1, -8, 0, 32)
+				btn.BackgroundColor3 = (S.SelectedTargetPlayer == plr) and Color3_fromRGB(22, 101, 52) or Color3_fromRGB(34, 42, 60)
+				btn.Text = "      " .. plr.DisplayName .. " (@" .. plr.Name .. ")"
+				btn.TextXAlignment = Enum.TextXAlignment.Left
+				btn.TextColor3 = Color3_fromRGB(248, 250, 252)
+				btn.Font = Enum.Font.GothamBold
+				btn.TextSize = 11
+				btn.ZIndex = 47
+				btn.Parent = UI.PlayerList
+				Instance_new("UICorner", btn).CornerRadius = UDim_new(0, 6)
+
+				local headImg = Instance_new("ImageLabel")
+				headImg.Size = UDim2_new(0, 24, 0, 24)
+				headImg.Position = UDim2_new(0, 4, 0.5, -12)
+				headImg.BackgroundColor3 = Color3_fromRGB(20, 25, 36)
+				headImg.Image = GetHeadThumb(plr.UserId)
+				headImg.ZIndex = 48
+				headImg.Parent = btn
+				Instance_new("UICorner", headImg).CornerRadius = UDim_new(1, 0)
+
+				totalH += 36
+				btn.MouseButton1Click:Connect(function()
+					S.SelectedTargetPlayer = plr
+					UI.TargetBox.Text = plr.Name
+					S.WatchedUsername = plr.Name
+					RefreshPlayerButtons()
+				end)
+			end
+		end
+	end
+	if totalH == 0 then
+		local empty = Instance_new("TextLabel")
+		empty.Name = "EmptyPlayers"
+		empty.Size = UDim2_new(1, -8, 0, 32)
+		empty.BackgroundTransparency = 1
+		empty.Text = "ไม่พบผู้เล่นอื่นในเซิร์ฟเวอร์นี้"
+		empty.TextColor3 = Color3_fromRGB(148, 163, 184)
+		empty.Font = Enum.Font.Gotham
+		empty.TextSize = 11
+		empty.ZIndex = 47
+		empty.Parent = UI.PlayerList
+		totalH = 36
+	end
+	UI.PlayerList.CanvasSize = UDim2_new(0, 0, 0, totalH)
+end
+
+-- ===== 12. 2D World Map Scanning & Coordinate Transforms =====
+local function ScanMap()
+	S.MapScanToken += 1
+	local scanToken = S.MapScanToken
+	for _, v in ipairs(S.MapParts) do if v.UI then v.UI:Destroy() end end
+	for _, v in ipairs(S.MapTerrainTiles) do if v.UI then v.UI:Destroy() end end
+	S.MapParts = {}
+	S.MapTerrainTiles = {}
+
+	local centerHrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	local scanCenter = centerHrp and centerHrp.Position or Vector3_new(0, 0, 0)
+
+	local oParams = OverlapParams.new()
+	oParams.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = {Folder}
+	if LP.Character then table.insert(ignore, LP.Character) end
+	oParams.FilterDescendantsInstances = ignore
+	pcall(function() oParams.MaxParts = 260 end)
+
+	local rawParts = workspace:GetPartBoundsInBox(CFrame_new(scanCenter), Vector3_new(1800, 600, 1800), oParams)
+	if scanToken ~= S.MapScanToken or not UI.MapBackdrop.Visible then return end
+
+	local candidates = {}
+	for _, obj in ipairs(rawParts) do
+		if obj:IsA("BasePart") and not obj:IsA("Terrain") and obj.Transparency < 0.85 and obj.Size.X >= 3 and obj.Size.Z >= 3 then
+			table.insert(candidates, {Part = obj, Area = obj.Size.X * obj.Size.Z})
+		end
+	end
+
+	table.sort(candidates, function(a, b) return a.Area > b.Area end)
+	local maxCount = math_min(#candidates, 180)
+	for i = 1, maxCount do
+		local obj = candidates[i].Part
+		local area = candidates[i].Area
+		local f = Instance_new("Frame")
+		f.AnchorPoint = Vector2_new(0.5, 0.5)
+		f.BorderSizePixel = 0
+		f.Position = UDim2_fromOffset(obj.Position.X, obj.Position.Z)
+		f.Size = UDim2_fromOffset(math_max(2, obj.Size.X), math_max(2, obj.Size.Z))
+		f.Rotation = -obj.Orientation.Y
+		if area > 35000 then
+			f.BackgroundColor3 = obj.Color:Lerp(Color3_fromRGB(24, 28, 38), 0.45)
+			f.BackgroundTransparency = 0.15
+			f.ZIndex = 32
+		else
+			f.BackgroundColor3 = obj.Color
+			f.BackgroundTransparency = 0.10
+			f.ZIndex = obj.Position.Y > 15 and 34 or 33
+		end
+		f.Parent = UI.MapWorldContainer
+		table.insert(S.MapParts, {Part = obj, UI = f})
+	end
+
+	local hasTerrain = false
+	pcall(function() hasTerrain = workspace.Terrain:CountCells() > 0 end)
+	if S.MapTerrainEnabled and hasTerrain then
+		local rParams = RaycastParams.new()
+		rParams.FilterType = Enum.RaycastFilterType.Include
+		rParams.FilterDescendantsInstances = {workspace.Terrain}
+		rParams.IgnoreWater = false
+		local spacing = 48
+		local rayCount = 0
+		for gx = -8, 8 do
+			for gz = -8, 8 do
+				rayCount += 1
+				if rayCount % 36 == 0 then
+					task_wait()
+					if scanToken ~= S.MapScanToken or not UI.MapBackdrop.Visible then return end
+				end
+				local wx = scanCenter.X + gx * spacing
+				local wz = scanCenter.Z + gz * spacing
+				local result = workspace:Raycast(Vector3_new(wx, scanCenter.Y + 450, wz), Vector3_new(0, -900, 0), rParams)
+				if result and result.Instance == workspace.Terrain then
+					local tile = Instance_new("Frame")
+					tile.Name = "TerrainTile"
+					tile.AnchorPoint = Vector2_new(0.5, 0.5)
+					tile.BorderSizePixel = 0
+					tile.Position = UDim2_fromOffset(result.Position.X, result.Position.Z)
+					tile.Size = UDim2_fromOffset(spacing, spacing)
+					tile.BackgroundColor3 = workspace.Terrain:GetMaterialColor(result.Material)
+					tile.BackgroundTransparency = 0.15
+					tile.ZIndex = 31
+					tile.Parent = UI.MapWorldContainer
+					table.insert(S.MapTerrainTiles, {UI = tile})
+				end
+			end
+		end
+	end
+
+	UI.MapEmptyLabel.Visible = (#S.MapParts == 0 and #S.MapTerrainTiles == 0)
+	if UI.MapEmptyLabel.Visible then UI.MapEmptyLabel.Text = "ไม่พบพื้นผิวแผนที่ในระยะสแกน" end
+end
+
+local function WorldToMap(wPos)
+	local absSize = UI.MapFrame.AbsoluteSize
+	local cx, cy = absSize.X * 0.5, absSize.Y * 0.5
+	return UDim2_fromOffset(cx + (wPos.X * S.MapScale) + S.MapOffset.X, cy + (wPos.Z * S.MapScale) + S.MapOffset.Y)
+end
+
+local function RaycastGroundAt(wx, wz)
+	local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	local startY = hrp and (hrp.Position.Y + 260) or 360
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = {Folder}
+	if LP.Character then table.insert(ignoreList, LP.Character) end
+	rayParams.FilterDescendantsInstances = ignoreList
+
+	for _ = 1, 4 do
+		local res = workspace:Raycast(Vector3_new(wx, startY, wz), Vector3_new(0, -1600, 0), rayParams)
+		if not res then break end
+		if res.Instance and res.Instance:IsA("BasePart") and res.Instance.Transparency >= 0.9 then
+			table.insert(ignoreList, res.Instance)
+			rayParams.FilterDescendantsInstances = ignoreList
+		else
+			return res.Position, res.Normal
+		end
+	end
+
+	local fallbackY = hrp and (hrp.Position.Y - 2.8) or 5
+	return Vector3_new(wx, fallbackY, wz), Vector3_new(0, 1, 0)
+end
+
+local function MapToWorld(screenPos)
+	local absPos = UI.MapFrame.AbsolutePosition
+	local absSize = UI.MapFrame.AbsoluteSize
+	local cx, cy = absSize.X * 0.5, absSize.Y * 0.5
+	local wx = (screenPos.X - absPos.X - cx - S.MapOffset.X) / S.MapScale
+	local wz = (screenPos.Y - absPos.Y - cy - S.MapOffset.Y) / S.MapScale
+	return RaycastGroundAt(wx, wz)
+end
+
+local function UpdateMapUI()
+	if not UI.MapBackdrop.Visible then return end
+	local absSize = UI.MapFrame.AbsoluteSize
+	local cx, cy = absSize.X * 0.5, absSize.Y * 0.5
+	UI.MapWorldContainer.Position = UDim2_fromOffset(cx + S.MapOffset.X, cy + S.MapOffset.Y)
+	UI.MapWorldScale.Scale = S.MapScale
+
+	local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	if hrp then UI.PlayerDot.Position = WorldToMap(hrp.Position) end
+	if S.Portals[1] and S.Portals[1].Pos then
+		UI.PortalDot1.Visible = true
+		UI.PortalDot1.Position = WorldToMap(S.Portals[1].Pos)
+	else
+		UI.PortalDot1.Visible = false
+	end
+	if S.Portals[2] and S.Portals[2].Pos then
+		UI.PortalDot2.Visible = true
+		UI.PortalDot2.Position = WorldToMap(S.Portals[2].Pos)
+	else
+		UI.PortalDot2.Visible = false
+	end
+	local showPin = S.TempWorldPin or S.ActiveMapPin
+	if showPin then
+		UI.PinIcon.Visible = true
+		UI.PinIcon.Position = WorldToMap(showPin)
+	else
+		UI.PinIcon.Visible = false
+	end
+end
+
+local function ZoomAroundPoint(newScale, screenPt)
+	local absPos = UI.MapFrame.AbsolutePosition
+	local center = UI.MapFrame.AbsoluteSize * 0.5
+	local oldScale = S.MapScale
+	newScale = math_clamp(newScale, 0.05, 8)
+	local worldX = (screenPt.X - absPos.X - center.X - S.MapOffset.X) / oldScale
+	local worldZ = (screenPt.Y - absPos.Y - center.Y - S.MapOffset.Y) / oldScale
+	S.MapScale = newScale
+	S.MapOffset = Vector2_new((screenPt.X - absPos.X - center.X) - worldX * newScale, (screenPt.Y - absPos.Y - center.Y) - worldZ * newScale)
+	UpdateMapUI()
+end
+
+local function CenterMapOnPlayer()
+	S.MapScale = 0.45
+	local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	S.MapOffset = hrp and Vector2_new(-hrp.Position.X * S.MapScale, -hrp.Position.Z * S.MapScale) or Vector2_new(0, 0)
+	UpdateMapUI()
+end
+
+-- ===== 13. Molecular-Transfer Warping & Portal Creation =====
+-- [VFX] สร้างอนุภาคย้ายโมเลกุล (สลายตัวเข้าประตู / ประกอบร่างที่ประตูปลายทาง)
+local function SpawnMolecularCloud(pos, col, isReassembly)
+	local anchor = Instance_new("Part")
+	anchor.Name = "MolecularTransferAnchor"
+	anchor.Size = Vector3_new(0.4, 0.4, 0.4)
+	anchor.Transparency = 1
+	anchor.Anchored = true
+	anchor.CanCollide = false
+	anchor.CanTouch = false
+	anchor.CanQuery = false
+	anchor.Position = pos
+	anchor.Parent = Folder
+
+	local atoms = Instance_new("ParticleEmitter")
+	atoms.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, col.Glow),
+		ColorSequenceKeypoint.new(0.5, col.Main),
+		ColorSequenceKeypoint.new(1, col.Core)
+	})
+	atoms.LightEmission = 1
+	atoms.Size = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, isReassembly and 0.68 or 0.45),
+		NumberSequenceKeypoint.new(0.5, 0.34),
+		NumberSequenceKeypoint.new(1, 0)
+	})
+	atoms.Transparency = NumberSequence.new(0.05, 1)
+	atoms.Lifetime = NumberRange.new(0.32, 0.62)
+	atoms.Speed = NumberRange.new(isReassembly and 14 or 6, isReassembly and 28 or 16)
+	atoms.SpreadAngle = Vector2_new(180, 180)
+	atoms.Drag = isReassembly and 3.5 or 1.5
+	atoms.Parent = anchor
+	atoms:Emit(36)
+
+	local flash = Instance_new("PointLight")
+	flash.Color = col.Glow
+	flash.Brightness = 4
+	flash.Range = 14
+	flash.Parent = anchor
+	TweenService:Create(flash, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Brightness = 0
+	}):Play()
+
+	task_delay(0.75, function()
+		if anchor and anchor.Parent then anchor:Destroy() end
+	end)
+end
+
+local function ResetFailedTeleport()
+	S.PendingTeleportPlaceId = nil
+	S.PendingTeleportServerId = nil
+	S.PendingMapTarget = nil
+	S.ActiveMapPin = nil
+	S.TempWorldPin = nil
+	S.TargetRiftEnabled = false
+	S.NextSlot = 1
+	S.IsWarping = false
+	S.PortalCooldowns = {}
+
+	ClosePortalAnimated(1)
+	ClosePortalAnimated(2)
+	S.NextSlot = 1
+	NotifyStatus("แมพปลายทางไม่อนุญาตหรือเชื่อมต่อไม่ได้ — คืนสู่สภาพเดิมแล้ว", Color3_fromRGB(248, 113, 113))
+end
+
+local function JumpIntoPortal(entryPortal, partnerPortal)
+	if S.IsWarping then return end
+	local char = LP.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hum or hum.Health <= 0 then return end
+	if not entryPortal or not entryPortal.Pos then return end
+
+	S.IsWarping = true
+	if UI.EnterPortalBtn then UI.EnterPortalBtn.Visible = false end
+	UI.NearPortalEntry = nil
+
+	local now = os_clock()
+	S.PortalCooldowns = {}
+	S.PortalCooldowns[entryPortal] = now + 1.2
+	if partnerPortal then S.PortalCooldowns[partnerPortal] = now + 1.6 end
+
+	local c = ColorList[S.ColorIdx]
+	PlaySoundCue("warp", hrp)
+
+	-- คำนวณจุดออกปลายทาง
+	local exitNormal = Vector3_new(0, 1, 0)
+	local exitPos = hrp.Position + hrp.CFrame.LookVector * 8
+	local lookDir = hrp.CFrame.LookVector
+	local launchDir = lookDir
+
+	if partnerPortal and partnerPortal.Pos then
+		exitNormal = partnerPortal.Normal.Magnitude > 0.1 and partnerPortal.Normal.Unit or Vector3_new(0, 1, 0)
+		local pushOut = math_max(5.5, (S.PortalSize or 7.6) * 0.45)
+		exitPos = partnerPortal.Pos + (exitNormal * pushOut) + Vector3_new(0, 1.5, 0)
+		launchDir = exitNormal
+		local nLook = Vector3_new(exitNormal.X, 0, exitNormal.Z)
+		if nLook.Magnitude > 0.08 then
+			lookDir = nLook.Unit
+		else
+			lookDir = Vector3_new(0, 0, -1)
+		end
+	elseif S.TargetRiftEnabled and S.WatchedUsername ~= "" then
+		local matched = IsPlayerInCurrentMap(S.WatchedUsername)
+		if matched and matched.Character and matched.Character:FindFirstChild("HumanoidRootPart") then
+			exitPos = matched.Character.HumanoidRootPart.Position + Vector3_new(0, 2.5, 0)
+		end
+	end
+
+	-- กรณีวาร์ปข้ามแมพ / ข้ามเซิร์ฟเวอร์
+	if S.PendingTeleportPlaceId then
+		SpawnMolecularCloud(entryPortal.Pos, c, false)
+		PlayGreenStaticAfterWarp()
+		NotifyStatus("กำลังเคลื่อนย้ายโมเลกุลข้ามมิติ...", Color3_fromRGB(74, 222, 128))
+		local targetPlace = S.PendingTeleportPlaceId
+		local targetServer = S.PendingTeleportServerId
+		local remote = ReplicatedStorage:FindFirstChild("PortalTeleportRemote")
+		local ok = false
+		if remote and remote:IsA("RemoteEvent") then
+			ok = pcall(function() remote:FireServer(targetPlace, targetServer) end)
+		else
+			ok = pcall(function()
+				if targetServer and targetServer ~= "" then
+					TeleportService:TeleportToPlaceInstance(targetPlace, targetServer, LP)
+				else
+					TeleportService:Teleport(targetPlace, LP)
+				end
+			end)
+		end
+		if not ok then
+			ResetFailedTeleport()
+		else
+			task_delay(5, function()
+				if S.IsWarping then ResetFailedTeleport() end
+			end)
+		end
+		return
+	end
+
+	-- ===== Molecular-Transfer Phase 1: สลายตัวเป็นโมเลกุลดูดเข้าประตูต้นทาง =====
+	hum.PlatformStand = true
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+
+	local parts = {}
+	local bodyEmitters = {}
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") and d.Transparency < 1 then
+			table.insert(parts, {Part = d, OrigT = d.Transparency})
+			-- ปล่อยละอองโมเลกุลจากชิ้นส่วนร่างกายหลักให้เหมือนตัวสลายเป็นอนุภาค
+			if d.Name == "HumanoidRootPart" or d.Name == "UpperTorso" or d.Name == "Torso" or d.Name == "Head" then
+				local mol = Instance_new("ParticleEmitter")
+				mol.Color = ColorSequence.new(c.Glow, c.Main)
+				mol.LightEmission = 1
+				mol.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(1, 0)})
+				mol.Transparency = NumberSequence.new(0.1, 1)
+				mol.Lifetime = NumberRange.new(0.25, 0.45)
+				mol.Rate = 65
+				mol.Speed = NumberRange.new(4, 10)
+				mol.SpreadAngle = Vector2_new(180, 180)
+				mol.Parent = d
+				mol:Emit(16)
+				table.insert(bodyEmitters, mol)
+			end
+		end
+	end
+
+	local cam = workspace.CurrentCamera
+	local origFOV = cam and cam.FieldOfView or 70
+	if cam then
+		TweenService:Create(cam, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			FieldOfView = math_clamp(origFOV + 14, 55, 105)
+		}):Play()
+	end
+
+	local startPos = hrp.Position
+	local sinkTarget = entryPortal.Pos + (entryPortal.Normal * 0.08)
+	SpawnMolecularCloud(entryPortal.Pos, c, false)
+	SpawnPortalShockwave(entryPortal.Pos, entryPortal.Normal, c, (S.PortalSize or 7.6) * 0.9)
+
+	local t0 = os_clock()
+	local dur = 0.20
+	while os_clock() - t0 < dur and hrp and hrp.Parent do
+		local a = math_clamp((os_clock() - t0) / dur, 0, 1)
+		local ease = a * a
+		hrp.CFrame = CFrame_new(startPos:Lerp(sinkTarget, ease))
+		for _, info in ipairs(parts) do
+			if info.Part and info.Part.Parent then
+				info.Part.Transparency = info.OrigT + (1 - info.OrigT) * ease
+			end
+		end
+		RunService.Heartbeat:Wait()
+	end
+
+	-- ===== Molecular-Transfer Phase 2: ประกอบร่างโมเลกุลที่ประตูปลายทาง =====
+	local flatLook = Vector3_new(lookDir.X, 0, lookDir.Z)
+	if flatLook.Magnitude < 0.05 then flatLook = Vector3_new(0, 0, -1) end
+	hrp.CFrame = CFrame_lookAt(exitPos, exitPos + flatLook.Unit)
+
+	SpawnMolecularCloud(exitPos, c, true)
+	if partnerPortal and partnerPortal.Pos then
+		SpawnPortalShockwave(partnerPortal.Pos, exitNormal, c, (S.PortalSize or 7.6) * 1.15)
+	end
+	PlayGreenStaticAfterWarp()
+
+	-- คืนความชัดตัวละครแบบโมเลกุลประกอบร่างใน 0.14 วินาที
+	local t1 = os_clock()
+	local reDur = 0.14
+	while os_clock() - t1 < reDur and hrp and hrp.Parent do
+		local a = math_clamp((os_clock() - t1) / reDur, 0, 1)
+		for _, info in ipairs(parts) do
+			if info.Part and info.Part.Parent then
+				info.Part.Transparency = 1 - (1 - info.OrigT) * a
+			end
+		end
+		RunService.Heartbeat:Wait()
+	end
+
+	for _, info in ipairs(parts) do
+		if info.Part and info.Part.Parent then
+			info.Part.Transparency = info.OrigT
+		end
+	end
+	for _, em in ipairs(bodyEmitters) do
+		if em and em.Parent then
+			em.Enabled = false
+			task_delay(0.5, function()
+				if em and em.Parent then em:Destroy() end
+			end)
+		end
+	end
+
+	if cam then
+		TweenService:Create(cam, TweenInfo.new(0.24, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			FieldOfView = origFOV
+		}):Play()
+	end
+
+	local launchSpeed = 52
+	local upBoost = (exitNormal.Y > 0.55) and 18 or 10
+	hrp.AssemblyLinearVelocity = (launchDir.Unit * launchSpeed) + Vector3_new(0, upBoost, 0)
+	hrp.AssemblyAngularVelocity = Vector3.zero
+	hum.PlatformStand = false
+	hum:ChangeState(Enum.HumanoidStateType.Freefall)
+
+	SyncState("Warped", {Dest = exitPos})
+
+	task_delay(0.35, function()
+		S.IsWarping = false
+		local t = os_clock()
+		S.PortalCooldowns[entryPortal] = t + 0.8
+		if partnerPortal then S.PortalCooldowns[partnerPortal] = t + 1.4 end
+	end)
+end
+
+-- ===== 14. Realistic Multi-Ring Rick Portal Constructor =====
+local function CreatePortalAtSurface(slotIdx, pos, rawNormal, colorTheme)
+	if S.Portals[slotIdx] and S.Portals[slotIdx].Model and S.Portals[slotIdx].Model.Parent then
+		S.Portals[slotIdx].Model:Destroy()
+	end
+	local normal, upRef, yAxis, zAxis = BuildSurfaceBasis(rawNormal)
+	local model = Instance_new("Model")
+	model.Name = "FlatPortal_" .. tostring(slotIdx)
+	model.Parent = Folder
+	Folder:SetAttribute("Portal" .. tostring(slotIdx) .. "Pos", tostring(pos))
+	PlaySoundCue("open", model)
+
+	local zVec = -normal
+	local xVec = upRef:Cross(zVec).Unit
+	local yGuiVec = zVec:Cross(xVec).Unit
+	local guiCF = CFrame_fromMatrix(pos + (normal * 0.05), xVec, yGuiVec, zVec)
+
+	local guiPlate = Instance_new("Part")
+	guiPlate.Name = "PortalSurface"
+	guiPlate.Size = Vector3_new(0.25, 0.25, 0.05)
+	guiPlate.Transparency = 1
+	guiPlate.Anchored = true
+	guiPlate.CanCollide = false
+	guiPlate.CanTouch = false
+	guiPlate.CanQuery = false
+	guiPlate.CFrame = guiCF
+	guiPlate.Parent = model
+
+	local light = Instance_new("PointLight")
+	light.Color = colorTheme.Main
+	light.Brightness = 2.6
+	light.Range = 16
+	light.Parent = guiPlate
+
+	-- ละอองพลังงานวงแหวน + ฟองพลาสม่าดูดเข้าศูนย์กลาง
+	local emitter = Instance_new("ParticleEmitter")
+	emitter.Color = ColorSequence.new(colorTheme.Glow, colorTheme.Main)
+	emitter.LightEmission = 1
+	emitter.Size = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.45), NumberSequenceKeypoint.new(1, 0)})
+	emitter.Transparency = NumberSequence.new(0.05, 1)
+	emitter.Lifetime = NumberRange.new(0.45, 0.95)
+	emitter.Rate = 34
+	emitter.Speed = NumberRange.new(2.0, 4.8)
+	emitter.Shape = Enum.ParticleEmitterShape.Disc
+	emitter.EmissionDirection = Enum.NormalId.Front
+	emitter.Parent = guiPlate
+
+	local sGui = Instance_new("SurfaceGui")
+	sGui.Face = Enum.NormalId.Front
+	sGui.LightInfluence = 0.15
+	sGui.Brightness = 2.2
+	sGui.AlwaysOnTop = false
+	sGui.ClipsDescendants = true
+	sGui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+	sGui.CanvasSize = Vector2_new(512, 512)
+	sGui.Parent = guiPlate
+
+	-- ชั้นฐานมืดลึก + ขอบแสงโคโรนา
+	local swirlBase = Instance_new("Frame")
+	swirlBase.Name = "SwirlBase"
+	swirlBase.AnchorPoint = Vector2_new(0.5, 0.5)
+	swirlBase.Position = UDim2_new(0.5, 0, 0.5, 0)
+	swirlBase.Size = UDim2_new(0.92, 0, 0.96, 0)
+	swirlBase.BackgroundColor3 = colorTheme.Deep
+	swirlBase.BackgroundTransparency = 0.06
+	swirlBase.Parent = sGui
+	Instance_new("UICorner", swirlBase).CornerRadius = UDim_new(1, 0)
+	local stBase = Instance_new("UIStroke")
+	stBase.Name = "StrokeMain"
+	stBase.Color = colorTheme.Main
+	stBase.Thickness = 15
+	stBase.Parent = swirlBase
+
+	-- วงแหวนซ้อนหลายชั้นแบบเกลียวคลื่นหมุนสวนทาง
+	local function MakeSwirlRing(name, wScale, hScale, strokeName, strokeCol, thick, rotOffset)
+		local r = Instance_new("Frame")
+		r.Name = name
+		r.AnchorPoint = Vector2_new(0.5, 0.5)
+		r.Position = UDim2_new(0.5, 0, 0.5, 0)
+		r.Size = UDim2_new(wScale, 0, hScale, 0)
+		r.Rotation = rotOffset
+		r.BackgroundTransparency = 1
+		r.Parent = sGui
+		Instance_new("UICorner", r).CornerRadius = UDim_new(1, 0)
+		local st = Instance_new("UIStroke")
+		st.Name = strokeName
+		st.Color = strokeCol
+		st.Thickness = thick
+		st.Parent = r
+		local grad = Instance_new("UIGradient")
+		grad.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 0),
+			NumberSequenceKeypoint.new(0.28, 0.82),
+			NumberSequenceKeypoint.new(0.62, 0.02),
+			NumberSequenceKeypoint.new(1, 0.72)
+		})
+		grad.Parent = st
+		return r
+	end
+
+	local layer1 = MakeSwirlRing("SwirlLayer1", 0.86, 0.78, "StrokeMain", colorTheme.Main, 24, 0)
+	local layer2 = MakeSwirlRing("SwirlLayer2", 0.66, 0.58, "StrokeCore", colorTheme.Core, 20, 45)
+	local layer3 = MakeSwirlRing("SwirlLayer3", 0.44, 0.38, "StrokeGlow", colorTheme.Glow, 14, 90)
+
+	local swirlMidFill = Instance_new("Frame")
+	swirlMidFill.Name = "SwirlMidFill"
+	swirlMidFill.AnchorPoint = Vector2_new(0.5, 0.5)
+	swirlMidFill.Position = UDim2_new(0.5, 0, 0.5, 0)
+	swirlMidFill.Size = UDim2_new(0.30, 0, 0.30, 0)
+	swirlMidFill.BackgroundColor3 = colorTheme.Core
+	swirlMidFill.BackgroundTransparency = 0.12
+	swirlMidFill.Parent = sGui
+	Instance_new("UICorner", swirlMidFill).CornerRadius = UDim_new(1, 0)
+
+	local vortexEye = Instance_new("Frame")
+	vortexEye.Name = "VortexEye"
+	vortexEye.AnchorPoint = Vector2_new(0.5, 0.5)
+	vortexEye.Position = UDim2_new(0.5, 0, 0.5, 0)
+	vortexEye.Size = UDim2_new(0.14, 0, 0.14, 0)
+	vortexEye.BackgroundColor3 = colorTheme.Glow
+	vortexEye.BackgroundTransparency = 0.22
+	vortexEye.Parent = sGui
+	Instance_new("UICorner", vortexEye).CornerRadius = UDim_new(1, 0)
+
+	local fleckHolder = Instance_new("Frame")
+	fleckHolder.Name = "FleckHolder"
+	fleckHolder.AnchorPoint = Vector2_new(0.5, 0.5)
+	fleckHolder.Position = UDim2_new(0.5, 0, 0.5, 0)
+	fleckHolder.Size = UDim2_new(1, 0, 1, 0)
+	fleckHolder.BackgroundTransparency = 1
+	fleckHolder.Parent = sGui
+
+	-- เม็ดพลังงาน & ฟองพลาสม่าหมุนวน 24 จุดสไตล์ประตู Rick
+	for i = 1, 24 do
+		local ang = math_rad(i * 15)
+		local rad = 0.13 + ((i % 5) * 0.068)
+		local dot = Instance_new("Frame")
+		dot.Name = (i % 3 == 0) and "FleckCore" or "Fleck"
+		dot.AnchorPoint = Vector2_new(0.5, 0.5)
+		dot.Position = UDim2_new(0.5 + math_cos(ang) * rad, 0, 0.5 + math_sin(ang) * rad, 0)
+		dot.Size = UDim2_new(0, 12 + (i % 3) * 6, 0, 9 + (i % 2) * 5)
+		dot.BackgroundColor3 = (i % 3 == 0) and colorTheme.Main or colorTheme.Glow
+		dot.BorderSizePixel = 0
+		dot.Parent = fleckHolder
+		Instance_new("UICorner", dot).CornerRadius = UDim_new(1, 0)
+	end
+
+	local backGui = sGui:Clone()
+	backGui.Name = "PortalBackSurface"
+	backGui.Face = Enum.NormalId.Back
+	backGui.AlwaysOnTop = false
+	backGui.Parent = guiPlate
+
+	local backEmitter = emitter:Clone()
+	backEmitter.Name = "PortalBackParticles"
+	backEmitter.EmissionDirection = Enum.NormalId.Back
+	backEmitter.Enabled = S.PortalEffectsEnabled
+	backEmitter.Parent = guiPlate
+	emitter.Enabled = S.PortalEffectsEnabled
+
+	local sz = S.PortalSize or 7.6
+	local suck = math_max(2.5, S.SuckRange or 4)
+	local trigger = Instance_new("Part")
+	trigger.Name = "PortalTrigger"
+	trigger.Shape = Enum.PartType.Cylinder
+	trigger.Size = Vector3_new(math_max(3.5, suck * 0.9), suck * 2.0, suck * 2.0)
+	trigger.Transparency = 1
+	trigger.Anchored = true
+	trigger.CanCollide = false
+	trigger:SetAttribute("GateReady", true)
+	trigger.CanTouch = true
+	trigger.CFrame = CFrame_fromMatrix(pos + (normal * 0.65), normal, yAxis, zAxis)
+	trigger.Parent = model
+
+	TweenService:Create(guiPlate, TweenInfo.new(0.34, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Size = Vector3_new(sz, sz, 0.05)
+	}):Play()
+	SpawnPortalShockwave(pos, normal, colorTheme, sz * 1.25)
+
+	local entry = {
+		Slot = slotIdx,
+		Model = model,
+		Pos = pos,
+		Normal = normal,
+		Trigger = trigger,
+		IsOpen = true,
+		Layers = {
+			layer1, layer2, layer3, fleckHolder,
+			backGui:FindFirstChild("SwirlLayer1", true),
+			backGui:FindFirstChild("SwirlLayer2", true),
+			backGui:FindFirstChild("SwirlLayer3", true),
+			backGui:FindFirstChild("FleckHolder", true)
+		}
+	}
+	S.Portals[slotIdx] = entry
+	UpdateClearLabel()
+	SyncState("PortalSpawned", {Slot = slotIdx, Pos = pos, Normal = normal, Color = colorTheme.Name})
+
+	trigger.Touched:Connect(function(hit)
+		if S.IsWarping or trigger:GetAttribute("GateReady") == false then return end
+		if hit and LP.Character and hit:IsDescendantOf(LP.Character) then
+			local otherIdx = (slotIdx == 1) and 2 or 1
+			JumpIntoPortal(entry, S.Portals[otherIdx])
+		end
+	end)
+
+	return entry
+end
+
+-- ===== 15. Gun Recoil Math & Settings Refresh =====
+local function CFrameClose(a, b)
+	if not a or not b then return false end
+	if (a.Position - b.Position).Magnitude > 0.002 then return false end
+	return a.LookVector:Dot(b.LookVector) > 0.9995 and a.UpVector:Dot(b.UpVector) > 0.9995
+end
+
+local function ApplyIllusionTransform(motor, offsetCF)
+	if not motor or not motor.Parent then return end
+	local current = motor.Transform
+	local base = current
+	local lastW = S.LastMotorWritten[motor]
+	local lastO = S.LastMotorOffset[motor]
+	if lastW and lastO and CFrameClose(current, lastW) then
+		base = current * lastO:Inverse()
+	end
+	local finalCF = base * offsetCF
+	S.LastMotorOffset[motor] = offsetCF
+	S.LastMotorWritten[motor] = finalCF
+	motor.Transform = finalCF
+end
+
+local function RefreshSettingsPanel()
+	UI.DevicePulseToggle.Text = "เอฟเฟกต์อุปกรณ์: " .. (S.ControllerPulseEnabled and "เปิด" or "ปิด")
+	UI.EffectsToggle.Text = "อนุภาคประตูมิติ: " .. (S.PortalEffectsEnabled and "เปิด" or "ปิด")
+	UI.TerrainToggle.Text = "สแกนพื้นผิวแผนที่: " .. (S.MapTerrainEnabled and "เปิด" or "ปิด")
+	if UI.PortalSizeBox then UI.PortalSizeBox.Text = tostring(S.PortalSize or 7.6) end
+	if UI.PortalSizeLabel then UI.PortalSizeLabel.Text = "ขนาดประตูมิติ: " .. tostring(S.PortalSize or 7.6) .. " (ไม่จำกัด)" end
+	if UI.SuckRangeBox then UI.SuckRangeBox.Text = tostring(S.SuckRange or 4) end
+	if UI.SuckRangeLabel then UI.SuckRangeLabel.Text = "ระยะดูดเข้าประตู: " .. tostring(S.SuckRange or 4) .. " (ไม่จำกัด)" end
+end
+
+-- ===== 16. UI Event Wiring =====
+UI.ColorBtn.MouseButton1Click:Connect(function()
+	S.ColorIdx = (S.ColorIdx % #ColorList) + 1
+	ApplyTheme()
+end)
+
+UI.ClearBtn.MouseButton1Click:Connect(function()
+	ClosePortalAnimated(1)
+	ClosePortalAnimated(2)
+	S.TargetRiftEnabled = false
+	S.PendingTeleportPlaceId = nil
+	S.PendingTeleportServerId = nil
+	UI.ServerBox.Text = ""
+	S.NextSlot = 1
+	S.PendingMapTarget = nil
+	S.ActiveMapPin = nil
+	S.TempWorldPin = nil
+	UpdateGunDisplayReadout()
+	SyncState("ClearedAll", {})
+end)
+
+UI.MarkServerBtn.MouseButton1Click:Connect(function()
+	local placeId = ResolveTargetPlaceId()
+	if not placeId or placeId < 1 or placeId % 1 ~= 0 then
+		NotifyStatus("เลือกเกมหรือใส่ PlaceId ที่ถูกต้องก่อน", Color3_fromRGB(248, 113, 113))
+		return
+	end
+	local serverId = string.gsub(UI.ServerBox.Text, "%s+", "")
+	if serverId ~= "" and not string.match(serverId, "^[%w%-]+$") then
+		NotifyStatus("รูปแบบ Server ID ไม่ถูกต้อง", Color3_fromRGB(248, 113, 113))
+		return
+	end
+	if placeId == game.PlaceId and serverId == game.JobId and serverId ~= "" then
+		NotifyStatus("คุณอยู่ใน Server นี้อยู่แล้ว", Color3_fromRGB(248, 191, 36))
+		return
+	end
+	S.PendingTeleportPlaceId = placeId
+	S.PendingTeleportServerId = serverId ~= "" and serverId or nil
+	S.SelectedPlaceId = placeId
+	S.ActiveMapPin = nil
+	S.PendingMapTarget = nil
+	S.TempWorldPin = nil
+	S.NextSlot = 1
+	UI.RiftFrame.Visible = false
+	UpdateGunDisplayReadout()
+	NotifyStatus("ล็อกปลายทางข้ามแมพแล้ว กดยิงเปิดประตู แล้วชนประตูเพื่อวาร์ป", Color3_fromRGB(74, 222, 128))
+end)
+
+UI.PlaceBox:GetPropertyChangedSignal("Text"):Connect(function()
+	local typed = string.lower(string.gsub(UI.PlaceBox.Text, "^%s*(.-)%s*$", "%1"))
+	local num = tonumber(typed) or tonumber(string.match(typed, "roblox%.com/games/(%d+)"))
+	if num and num > 0 and num % 1 == 0 then
+		S.SelectedPlaceId = num
+	else
+		S.SelectedPlaceId = nil
+		for _, item in ipairs(MapDirectory) do
+			if string.lower(item.Name) == typed then
+				S.SelectedPlaceId = item.Id
+				break
+			end
+		end
+	end
+	RefreshMapButtons()
+end)
+
+UI.TargetBox:GetPropertyChangedSignal("Text"):Connect(function()
+	S.WatchedUsername = UI.TargetBox.Text
+	RefreshPlayerButtons()
+end)
+
+UI.ClearNamesBtn.MouseButton1Click:Connect(function()
+	S.SelectedTargetPlayer = nil
+	S.WatchedUsername = ""
+	UI.TargetBox.Text = ""
+	S.TargetRiftEnabled = false
+	UpdateGunDisplayReadout()
+	RefreshPlayerButtons()
+end)
+
+TrackConn(Players.PlayerAdded:Connect(RefreshPlayerButtons))
+TrackConn(Players.PlayerRemoving:Connect(function(plr)
+	if S.SelectedTargetPlayer == plr then S.SelectedTargetPlayer = nil end
+	RefreshPlayerButtons()
+end))
+
+UI.DimPanelBtn.MouseButton1Click:Connect(function()
+	UI.RiftFrame.Visible = not UI.RiftFrame.Visible
+	if UI.RiftFrame.Visible then
+		UI.MapBackdrop.Visible = false
+		UI.SettingsFrame.Visible = false
+		if UI.PowerFrame then UI.PowerFrame.Visible = false end
+		RefreshMapButtons()
+		RefreshPlayerButtons()
+	end
+end)
+
+UI.RiftCloseBtn.MouseButton1Click:Connect(function() UI.RiftFrame.Visible = false end)
+
+UI.OpenMapBtn.MouseButton1Click:Connect(function()
+	UI.RiftFrame.Visible = false
+	UI.SettingsFrame.Visible = false
+	if UI.PowerFrame then UI.PowerFrame.Visible = false end
+	UI.MapBackdrop.Visible = true
+	UI.MapEmptyLabel.Visible = true
+	UI.MapEmptyLabel.Text = "กำลังอ่านข้อมูลแผนที่..."
+	task_spawn(function()
+		RunService.RenderStepped:Wait()
+		if not UI.MapBackdrop.Visible then return end
+		CenterMapOnPlayer()
+		ScanMap()
+		UpdateMapUI()
+	end)
+end)
+
+UI.CloseBtn.MouseButton1Click:Connect(function()
+	UI.MapBackdrop.Visible = false
+	if not S.ActiveMapPin then
+		S.PendingMapTarget = nil
+		S.TempWorldPin = nil
+	end
+end)
+
+UI.ZoomIn.MouseButton1Click:Connect(function() ZoomAroundPoint(S.MapScale * 1.4, UI.MapFrame.AbsolutePosition + UI.MapFrame.AbsoluteSize * 0.5) end)
+UI.ZoomOut.MouseButton1Click:Connect(function() ZoomAroundPoint(S.MapScale / 1.4, UI.MapFrame.AbsolutePosition + UI.MapFrame.AbsoluteSize * 0.5) end)
+UI.CenterBtn.MouseButton1Click:Connect(CenterMapOnPlayer)
+
+local function CountTouches()
+	local n = 0
+	for _ in pairs(S.ActiveTouches) do n += 1 end
+	return n
+end
+
+local function IsInsideMap(pt)
+	local p, s = UI.MapFrame.AbsolutePosition, UI.MapFrame.AbsoluteSize
+	return pt.X >= p.X and pt.X <= (p.X + s.X) and pt.Y >= p.Y and pt.Y <= (p.Y + s.Y)
+end
+
+UI.MapCatcher.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		S.ActiveTouches[input] = Vector2_new(input.Position.X, input.Position.Y)
+		if CountTouches() == 1 then
+			S.IsPanning = true
+			S.WasMultiTouch = false
+			S.PanStartPt = Vector2_new(input.Position.X, input.Position.Y)
+			S.PanStartOffset = S.MapOffset
+		else
+			S.IsPanning = false
+			S.WasMultiTouch = true
+			local pts = {}
+			for _, v in pairs(S.ActiveTouches) do table.insert(pts, v) end
+			if #pts >= 2 then
+				S.FallbackStartDist = (pts[1] - pts[2]).Magnitude
+				S.FallbackStartScale = S.MapScale
+				local mid = (pts[1] + pts[2]) * 0.5
+				local absPos = UI.MapFrame.AbsolutePosition
+				local center = UI.MapFrame.AbsoluteSize * 0.5
+				S.FallbackWorldAnchor = Vector2_new((mid.X - absPos.X - center.X - S.MapOffset.X) / S.MapScale, (mid.Y - absPos.Y - center.Y - S.MapOffset.Y) / S.MapScale)
+			end
+		end
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+		S.IsPanning = true
+		S.WasMultiTouch = false
+		S.PanStartPt = Vector2_new(input.Position.X, input.Position.Y)
+		S.PanStartOffset = S.MapOffset
+	end
+end)
+
+TrackConn(UserInputService.InputChanged:Connect(function(input)
+	if not UI.MapBackdrop.Visible then return end
+	if input.UserInputType == Enum.UserInputType.Touch and S.ActiveTouches[input] then
+		S.ActiveTouches[input] = Vector2_new(input.Position.X, input.Position.Y)
+		local cnt = CountTouches()
+		if cnt == 1 and S.IsPanning and not S.WasMultiTouch then
+			S.MapOffset = S.PanStartOffset + (Vector2_new(input.Position.X, input.Position.Y) - S.PanStartPt)
+			UpdateMapUI()
+		elseif cnt >= 2 and not S.PinchActive and S.FallbackStartDist and S.FallbackStartDist > 8 then
+			local pts = {}
+			for _, v in pairs(S.ActiveTouches) do table.insert(pts, v) end
+			if #pts >= 2 then
+				local dist = (pts[1] - pts[2]).Magnitude
+				local newScale = math_clamp(S.FallbackStartScale * (dist / S.FallbackStartDist), 0.05, 8)
+				local mid = (pts[1] + pts[2]) * 0.5
+				local absPos = UI.MapFrame.AbsolutePosition
+				local center = UI.MapFrame.AbsoluteSize * 0.5
+				S.MapScale = newScale
+				S.MapOffset = Vector2_new((mid.X - absPos.X - center.X) - S.FallbackWorldAnchor.X * newScale, (mid.Y - absPos.Y - center.Y) - S.FallbackWorldAnchor.Y * newScale)
+				UpdateMapUI()
+			end
+		end
+	elseif input.UserInputType == Enum.UserInputType.MouseMovement and S.IsPanning then
+		S.MapOffset = S.PanStartOffset + (Vector2_new(input.Position.X, input.Position.Y) - S.PanStartPt)
+		UpdateMapUI()
+	elseif input.UserInputType == Enum.UserInputType.MouseWheel then
+		local pt = Vector2_new(input.Position.X, input.Position.Y)
+		if IsInsideMap(pt) then ZoomAroundPoint(S.MapScale * (input.Position.Z > 0 and 1.2 or (1 / 1.2)), pt) end
+	end
+end))
+
+TrackConn(UserInputService.TouchPinch:Connect(function(touchPositions, scale, _, state)
+	if not UI.MapBackdrop.Visible or #touchPositions < 2 then S.PinchActive = false return end
+	local mid = (touchPositions[1] + touchPositions[2]) * 0.5
+	local absPos = UI.MapFrame.AbsolutePosition
+	local center = UI.MapFrame.AbsoluteSize * 0.5
+	if state == Enum.UserInputState.Begin and IsInsideMap(mid) then
+		S.PinchActive = true
+		S.IsPanning = false
+		S.WasMultiTouch = true
+		S.PinchStartScale = S.MapScale
+		S.PinchWorldAnchor = Vector2_new((mid.X - absPos.X - center.X - S.MapOffset.X) / S.MapScale, (mid.Y - absPos.Y - center.Y - S.MapOffset.Y) / S.MapScale)
+	elseif state == Enum.UserInputState.Change and S.PinchActive then
+		local newScale = math_clamp(S.PinchStartScale * scale, 0.05, 8)
+		S.MapScale = newScale
+		S.MapOffset = Vector2_new((mid.X - absPos.X - center.X) - S.PinchWorldAnchor.X * newScale, (mid.Y - absPos.Y - center.Y) - S.PinchWorldAnchor.Y * newScale)
+		UpdateMapUI()
+	elseif state == Enum.UserInputState.End or state == Enum.UserInputState.Cancel then
+		S.PinchActive = false
+	end
+end))
+
+TrackConn(UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		local hadTouch = S.ActiveTouches[input] ~= nil
+		S.ActiveTouches[input] = nil
+		if hadTouch and CountTouches() == 0 then
+			if S.IsPanning and not S.WasMultiTouch and UI.MapBackdrop.Visible then
+				local endPt = Vector2_new(input.Position.X, input.Position.Y)
+				if (endPt - S.PanStartPt).Magnitude < 14 and IsInsideMap(endPt) then
+					local worldPos, worldNorm = MapToWorld(endPt)
+					S.TempWorldPin = worldPos
+					S.PendingMapTarget = {Pos = worldPos, Normal = worldNorm}
+					UpdateMapUI()
+				end
+			end
+			S.IsPanning = false
+			S.WasMultiTouch = false
+			S.FallbackStartDist = nil
+		end
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if S.IsPanning and not S.WasMultiTouch and UI.MapBackdrop.Visible then
+			local endPt = Vector2_new(input.Position.X, input.Position.Y)
+			if (endPt - S.PanStartPt).Magnitude < 12 and IsInsideMap(endPt) then
+				local worldPos, worldNorm = MapToWorld(endPt)
+				S.TempWorldPin = worldPos
+				S.PendingMapTarget = {Pos = worldPos, Normal = worldNorm}
+				UpdateMapUI()
+			end
+		end
+		S.IsPanning = false
+	end
+end))
+
+UI.ConfirmBtn.MouseButton1Click:Connect(function()
+	if not S.PendingMapTarget then
+		NotifyStatus("แตะเลือกจุดบนแผนที่ก่อน", Color3_fromRGB(226, 232, 240))
+		return
+	end
+	local pinPos = S.PendingMapTarget.Pos
+	local pinNorm = S.PendingMapTarget.Normal
+	S.PendingTeleportPlaceId = nil
+	S.PendingTeleportServerId = nil
+	S.TargetRiftEnabled = false
+	S.ActiveMapPin = pinPos
+	S.TempWorldPin = pinPos
+	S.PendingMapTarget = nil
+	UI.MapBackdrop.Visible = false
+	CreatePortalAtSurface(1, pinPos, pinNorm, ColorList[S.ColorIdx])
+	S.NextSlot = 2
+	NotifyStatus("เปิดประตูจุดที่ 1 แล้ว กดยิงเพื่อวางบานที่ 2 แล้วชนประตูเพื่อวาร์ป", Color3_fromRGB(74, 222, 128))
+end)
+
+UI.TpPlayerBtn.MouseButton1Click:Connect(function()
+	local rawName = string.gsub(UI.TargetBox.Text, "%s+", "")
+	if rawName == "" then
+		NotifyStatus("เลือกเป้าหมายก่อนเปิดประตู", Color3_fromRGB(226, 232, 240))
+		return
+	end
+	S.PendingTeleportPlaceId = nil
+	S.PendingTeleportServerId = nil
+	S.WatchedUsername = rawName
+	S.TargetRiftEnabled = true
+	UpdateGunDisplayReadout()
+	local myHrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	if not myHrp then return end
+	local c = ColorList[S.ColorIdx]
+	CreatePortalAtSurface(1, myHrp.Position + (myHrp.CFrame.LookVector * 4), myHrp.CFrame.LookVector, c)
+	local activePlr = IsPlayerInCurrentMap(S.WatchedUsername)
+	if activePlr and activePlr.Character and activePlr.Character:FindFirstChild("HumanoidRootPart") then
+		local tHrp = activePlr.Character.HumanoidRootPart
+		CreatePortalAtSurface(2, tHrp.Position + (tHrp.CFrame.LookVector * 3), tHrp.CFrame.LookVector, c)
+		SetPortalOpenState(S.Portals[1], true)
+		SetPortalOpenState(S.Portals[2], true)
+	else
+		CreatePortalAtSurface(2, myHrp.Position + (myHrp.CFrame.LookVector * 8), myHrp.CFrame.LookVector, c)
+		SetPortalOpenState(S.Portals[2], false)
+		NotifyStatus("เลือกเป้าหมายก่อน หรือรอผู้เล่นอยู่ในแมพ", Color3_fromRGB(226, 232, 240))
+	end
+end)
+
+TrackConn(TeleportService.TeleportInitFailed:Connect(function(player)
+	if player ~= LP then return end
+	ResetFailedTeleport()
+end))
+
+-- ===== 17. Unified Simulation, Proximity & Vortex Animation Loops =====
+local okSim, simSignal = pcall(function() return RunService.PreSimulation end)
+if not okSim or not simSignal then
+	simSignal = RunService.Stepped
+end
+
+TrackConn(simSignal:Connect(function()
+	local char = LP.Character
+	if not char or not ActiveTool or ActiveTool.Parent ~= char then
+		if next(S.LastMotorOffset) then ClearRecoilTracking() end
+		return
+	end
+	local elapsed = os_clock() - S.RecoilStartTime
+	if elapsed < 0 or elapsed >= S.RecoilDuration then
+		if next(S.LastMotorOffset) then ClearRecoilTracking() end
+		return
+	end
+
+	local t = elapsed / S.RecoilDuration
+	local alpha = (t <= 0.20) and math_sin((t / 0.20) * (math.pi * 0.5)) or math_pow(1 - ((t - 0.20) / 0.80), 2)
+
+	local rUpper = char:FindFirstChild("RightUpperArm")
+	local rLower = char:FindFirstChild("RightLowerArm")
+	local rHand = char:FindFirstChild("RightHand")
+	local rShoulder15 = rUpper and rUpper:FindFirstChild("RightShoulder")
+	local rElbow15 = rLower and rLower:FindFirstChild("RightElbow")
+	local rWrist15 = rHand and rHand:FindFirstChild("RightWrist")
+
+	if rShoulder15 and rShoulder15:IsA("Motor6D") then
+		ApplyIllusionTransform(rShoulder15, CFrame_Angles(math_rad(20 * alpha), math_rad(-3 * alpha), math_rad(2 * alpha)))
+		if rElbow15 and rElbow15:IsA("Motor6D") then
+			ApplyIllusionTransform(rElbow15, CFrame_Angles(math_rad(16 * alpha), 0, 0))
+		end
+		if rWrist15 and rWrist15:IsA("Motor6D") then
+			ApplyIllusionTransform(rWrist15, CFrame_Angles(math_rad(9 * alpha), 0, 0))
+		end
+	else
+		local torso = char:FindFirstChild("Torso")
+		local rShoulder6 = torso and torso:FindFirstChild("Right Shoulder")
+		if rShoulder6 and rShoulder6:IsA("Motor6D") then
+			ApplyIllusionTransform(rShoulder6, CFrame_Angles(0, 0, math_rad(22 * alpha)) * CFrame_Angles(math_rad(-4 * alpha), 0, 0))
+		end
+	end
+end))
+
+-- [PERF] รวม Heartbeat ตรวจสอบทั้งระยะดูดเข้าประตู + ปุ่มกดเข้าประตู + เซฟจุดยืนโหมดอมตะในลูปเดียว
+TrackConn(RunService.Heartbeat:Connect(function()
+	local char = LP.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	-- บันทึกพื้นปลอดภัยสำหรับโหมดอมตะ
+	if S.PowerImmortalEnabled and hrp and hum and hum.Health > 0 then
+		local params = RaycastParams.new()
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		params.FilterDescendantsInstances = {char}
+		local floorRay = workspace:Raycast(hrp.Position, Vector3_new(0, -8, 0), params)
+		if floorRay and floorRay.Instance and floorRay.Instance:IsA("BasePart")
+			and floorRay.Instance.CanCollide and floorRay.Instance.Transparency < 0.95
+			and hrp.Position.Y > workspace.FallenPartsDestroyHeight + 25 then
+			S.PowerLastGroundCFrame = hrp.CFrame
+		end
+	end
+
+	if S.IsWarping or not hrp or not hum or hum.Health <= 0 then
+		if UI.EnterPortalBtn then UI.EnterPortalBtn.Visible = false end
+		UI.NearPortalEntry = nil
+		return
+	end
+
+	local now = os_clock()
+	local half = math_max(2.5, S.SuckRange or 4)
+	local nearEntry = nil
+	local nearDist = half + 5.0
+
+	for slotIdx = 1, 2 do
+		local entry = S.Portals[slotIdx]
+		if entry and entry.Model and entry.Model.Parent and entry.IsOpen and now >= (S.PortalCooldowns[entry] or 0) then
+			local delta = hrp.Position - entry.Pos
+			local alongNormal = delta:Dot(entry.Normal)
+			local radial = (delta - entry.Normal * alongNormal).Magnitude
+			if radial <= half and alongNormal >= -1.8 and alongNormal <= (half * 0.9 + 1.0) then
+				local otherIdx = (slotIdx == 1) and 2 or 1
+				JumpIntoPortal(entry, S.Portals[otherIdx])
+				return
+			end
+			local d = delta.Magnitude
+			if d <= nearDist then
+				nearDist = d
+				nearEntry = entry
+			end
+		end
+	end
+
+	UI.NearPortalEntry = nearEntry
+	if UI.EnterPortalBtn then
+		UI.EnterPortalBtn.Visible = (nearEntry ~= nil)
+	end
+end))
+
+TrackConn(RunService.RenderStepped:Connect(function(dt)
+	if S.TargetRiftEnabled and S.WatchedUsername ~= "" then
+		local matchedPlr = IsPlayerInCurrentMap(S.WatchedUsername)
+		if matchedPlr and matchedPlr.Character and matchedPlr.Character:FindFirstChild("HumanoidRootPart") then
+			local tHrp = matchedPlr.Character.HumanoidRootPart
+			local newPos = tHrp.Position + (tHrp.CFrame.LookVector * 3)
+			if not S.Portals[2] or not S.Portals[2].Model or not S.Portals[2].Model.Parent then
+				CreatePortalAtSurface(2, newPos, tHrp.CFrame.LookVector, ColorList[S.ColorIdx])
+			else
+				S.Portals[2].Pos = newPos
+				S.Portals[2].Normal = tHrp.CFrame.LookVector
+				local normal, upRef, yAxis, zAxis = BuildSurfaceBasis(tHrp.CFrame.LookVector)
+				local surf = S.Portals[2].Model:FindFirstChild("PortalSurface")
+				local trig = S.Portals[2].Model:FindFirstChild("PortalTrigger")
+				local zVec = -normal
+				local xVec = upRef:Cross(zVec).Unit
+				local yGuiVec = zVec:Cross(xVec).Unit
+				if surf then surf.CFrame = CFrame_fromMatrix(newPos + (normal * 0.05), xVec, yGuiVec, zVec) end
+				if trig then trig.CFrame = CFrame_fromMatrix(newPos + (normal * 0.65), normal, yAxis, zAxis) end
+			end
+			SetPortalOpenState(S.Portals[2], true)
+		else
+			SetPortalOpenState(S.Portals[2], false)
+		end
+	end
+
+	for _, entry in pairs(S.Portals) do
+		if entry and entry.Model and entry.Model.Parent and entry.Layers then
+			for index, layer in ipairs(entry.Layers) do
+				if layer and layer.Parent then
+					layer.Rotation = (layer.Rotation + VORTEX_SPEEDS[index] * dt) % 360
+				end
+			end
+		end
+	end
+end))
+
+-- ===== 18. Shoot Action with Muzzle Flash & Projectile =====
+local function TriggerMuzzleFlash(colorTheme)
+	if S.MuzzleFlashLight and S.MuzzleFlashLight.Parent then
+		S.MuzzleFlashLight.Color = colorTheme.Glow
+		S.MuzzleFlashLight.Enabled = true
+		S.MuzzleFlashLight.Brightness = 6.5
+		TweenService:Create(S.MuzzleFlashLight, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Brightness = 0
+		}):Play()
+		task_delay(0.13, function()
+			if S.MuzzleFlashLight and S.MuzzleFlashLight.Parent then
+				S.MuzzleFlashLight.Enabled = false
+			end
+		end)
+	end
+
+	if S.MuzzleSparkEmitter and S.MuzzleSparkEmitter.Parent then
+		S.MuzzleSparkEmitter:Emit(18)
+	end
+
+	if S.MuzzleOriginPart and S.MuzzleOriginPart.Parent then
+		local ring = Instance_new("Part")
+		ring.Name = "MuzzleBlastRing"
+		ring.Shape = Enum.PartType.Cylinder
+		ring.Size = Vector3_new(0.05, 0.28, 0.28)
+		ring.Material = Enum.Material.Neon
+		ring.Color = colorTheme.Glow
+		ring.Transparency = 0.1
+		ring.Anchored = true
+		ring.CanCollide = false
+		ring.CanTouch = false
+		ring.CanQuery = false
+		ring.CFrame = S.MuzzleOriginPart.CFrame
+		ring.Parent = Folder
+		local tw = TweenService:Create(ring, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Size = Vector3_new(0.03, 1.35, 1.35),
+			Transparency = 1
+		})
+		tw:Play()
+		tw.Completed:Connect(function()
+			if ring and ring.Parent then ring:Destroy() end
+		end)
+	end
+end
+
+UI.PortalActionBtn.MouseButton1Click:Connect(function()
+	if os_clock() < S.NextActivationAt then return end
+	S.NextActivationAt = os_clock() + 0.24
+	local char = LP.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local cam = workspace.CurrentCamera
+	if not hrp or not cam then return end
+
+	local c = ColorList[S.ColorIdx]
+	S.RecoilStartTime = os_clock()
+	PlaySoundCue("shoot", ActiveHandle or hrp)
+	TriggerMuzzleFlash(c)
+
+	if S.ControllerPulseEnabled then
+		for _, core in ipairs(S.ControllerCores) do
+			if core and core.Parent then
+				local baseSize = core.Size
+				local up = TweenService:Create(core, TweenInfo.new(0.08, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = baseSize * 1.28})
+				local down = TweenService:Create(core, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Size = baseSize})
+				up:Play()
+				up.Completed:Connect(function()
+					if core and core.Parent then down:Play() end
+				end)
+			end
+		end
+	end
+
+	local rayOrigin = cam.CFrame.Position
+	local rayDir = cam.CFrame.LookVector * 750
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = {Folder}
+	if char then table.insert(ignoreList, char) end
+	rayParams.FilterDescendantsInstances = ignoreList
+	local hit = workspace:Raycast(rayOrigin, rayDir, rayParams)
+	if not hit then
+		NotifyStatus("ไม่พบพื้นผิวในทิศทางที่เล็ง จึงยังไม่วางประตู", Color3_fromRGB(248, 191, 36))
+		return
+	end
+
+	local originPos = (S.MuzzleOriginPart and S.MuzzleOriginPart.Parent)
+		and S.MuzzleOriginPart.Position
+		or ((ActiveHandle and ActiveHandle.Parent) and (ActiveHandle.Position + ActiveHandle.CFrame.LookVector * 1.1) or (hrp.Position + cam.CFrame.LookVector * 2.2))
+
+	local shot = Instance_new("Part")
+	shot.Name = "PortalEnergyProjectile"
+	shot.Shape = Enum.PartType.Ball
+	shot.Size = Vector3_new(0.28, 0.28, 0.28)
+	shot.Material = Enum.Material.Neon
+	shot.Color = c.Main
+	shot.CanCollide = false
+	shot.CanTouch = false
+	shot.CanQuery = false
+	shot.Anchored = true
+	shot.CFrame = CFrame_new(originPos)
+	shot.Parent = Folder
+
+	local light = Instance_new("PointLight")
+	light.Color = c.Main
+	light.Brightness = 2.6
+	light.Range = 10
+	light.Parent = shot
+
+	local a0 = Instance_new("Attachment")
+	a0.Position = Vector3_new(0, 0.12, 0)
+	a0.Parent = shot
+	local a1 = Instance_new("Attachment")
+	a1.Position = Vector3_new(0, -0.12, 0)
+	a1.Parent = shot
+
+	local trail = Instance_new("Trail")
+	trail.Attachment0 = a0
+	trail.Attachment1 = a1
+	trail.Color = ColorSequence.new(c.Glow, c.Main)
+	trail.Lifetime = 0.18
+	trail.LightEmission = 1
+	trail.Parent = shot
+
+	local flight = math_clamp((hit.Position - originPos).Magnitude / 1800, 0.05, 0.26)
+	TweenService:Create(shot, TweenInfo.new(flight, Enum.EasingStyle.Linear), {Position = hit.Position}):Play()
+
+	task_delay(flight, function()
+		if shot and shot.Parent then shot:Destroy() end
+		if S.NextSlot == 1 then
+			CreatePortalAtSurface(1, hit.Position, hit.Normal, c)
+			S.NextSlot = 2
+			NotifyStatus(S.PendingTeleportPlaceId and "เปิดประตูข้ามแมพแล้ว ชนประตูเพื่อวาร์ป" or "สร้างประตู 1 แล้ว ยิงอีกครั้งเพื่อสร้างประตู 2", Color3_fromRGB(74, 222, 128))
+		else
+			CreatePortalAtSurface(2, hit.Position, hit.Normal, c)
+			S.NextSlot = 1
+			NotifyStatus("สร้างประตู 2 แล้ว ชนประตูเพื่อวาร์ปได้เลย", Color3_fromRGB(74, 222, 128))
+		end
+	end)
+end)
+
+if UI.EnterPortalBtn then
+	UI.EnterPortalBtn.MouseButton1Click:Connect(function()
+		if S.IsWarping then return end
+		local entry = UI.NearPortalEntry
+		if not entry or not entry.Model or not entry.Model.Parent then
+			NotifyStatus("ไม่มีประตูใกล้ๆ", Color3_fromRGB(248, 191, 36))
+			return
+		end
+		local otherIdx = (entry.Slot == 1) and 2 or 1
+		JumpIntoPortal(entry, S.Portals[otherIdx])
+	end)
+end
+
+UI.DevicePulseToggle.MouseButton1Click:Connect(function()
+	S.ControllerPulseEnabled = not S.ControllerPulseEnabled
+	RefreshSettingsPanel()
+end)
+
+UI.EffectsToggle.MouseButton1Click:Connect(function()
+	S.PortalEffectsEnabled = not S.PortalEffectsEnabled
+	for _, entry in pairs(S.Portals) do SetPortalOpenState(entry, entry.IsOpen ~= false) end
+	RefreshSettingsPanel()
+end)
+
+UI.TerrainToggle.MouseButton1Click:Connect(function()
+	S.MapTerrainEnabled = not S.MapTerrainEnabled
+	RefreshSettingsPanel()
+	if UI.MapBackdrop.Visible then
+		ScanMap()
+		UpdateMapUI()
+	end
+end)
+
+UI.SettingsClose.MouseButton1Click:Connect(function() UI.SettingsFrame.Visible = false end)
+UI.SettingsBtn.MouseButton1Click:Connect(function()
+	UI.SettingsFrame.Visible = not UI.SettingsFrame.Visible
+	if UI.SettingsFrame.Visible then
+		UI.RiftFrame.Visible = false
+		UI.MapBackdrop.Visible = false
+		if UI.PowerFrame then UI.PowerFrame.Visible = false end
+		RefreshSettingsPanel()
+	end
+end)
+RefreshSettingsPanel()
+
+-- ===== 19. Powers Window & Immortal Mode =====
+do
+	local PowerFrame = Instance_new("Frame")
+	PowerFrame.Name = "PowerWindow"
+	PowerFrame.AnchorPoint = Vector2_new(0.5, 0.5)
+	PowerFrame.Size = UDim2_new(0.84, 0, 0, 220)
+	PowerFrame.Position = UDim2_new(0.5, 0, 0.48, 0)
+	PowerFrame.BackgroundColor3 = Color3_fromRGB(20, 25, 36)
+	PowerFrame.BorderSizePixel = 0
+	PowerFrame.Visible = false
+	PowerFrame.Active = true
+	PowerFrame.ZIndex = 65
+	PowerFrame.Parent = UI.SGui
+	Instance_new("UICorner", PowerFrame).CornerRadius = UDim_new(0, 12)
+	local PStroke = Instance_new("UIStroke")
+	PStroke.Color = Color3_fromRGB(74, 222, 128)
+	PStroke.Thickness = 1.5
+	PStroke.Parent = PowerFrame
+	UI.PowerFrame = PowerFrame
+
+	local PowerTitle = Instance_new("TextLabel")
+	PowerTitle.Size = UDim2_new(1, -58, 0, 32)
+	PowerTitle.Position = UDim2_new(0, 14, 0, 8)
+	PowerTitle.BackgroundTransparency = 1
+	PowerTitle.Text = "เมนูพลัง (POWERS)"
+	PowerTitle.TextColor3 = Color3_fromRGB(74, 222, 128)
+	PowerTitle.Font = Enum.Font.GothamBlack
+	PowerTitle.TextSize = 13
+	PowerTitle.TextXAlignment = Enum.TextXAlignment.Left
+	PowerTitle.ZIndex = 66
+	PowerTitle.Parent = PowerFrame
+
+	local PowerClose = Instance_new("TextButton")
+	PowerClose.Size = UDim2_new(0, 30, 0, 30)
+	PowerClose.Position = UDim2_new(1, -40, 0, 8)
+	PowerClose.BackgroundColor3 = Color3_fromRGB(153, 27, 27)
+	PowerClose.Text = "X"
+	PowerClose.TextColor3 = Color3_fromRGB(255, 255, 255)
+	PowerClose.Font = Enum.Font.GothamBold
+	PowerClose.TextSize = 14
+	PowerClose.ZIndex = 66
+	PowerClose.Parent = PowerFrame
+	Instance_new("UICorner", PowerClose).CornerRadius = UDim_new(0, 8)
+	UI.PowerClose = PowerClose
+
+	local PowerScroll = Instance_new("ScrollingFrame")
+	PowerScroll.Size = UDim2_new(1, -28, 1, -52)
+	PowerScroll.Position = UDim2_new(0, 14, 0, 44)
+	PowerScroll.BackgroundTransparency = 1
+	PowerScroll.ScrollBarThickness = 4
+	PowerScroll.CanvasSize = UDim2_new(0, 0, 0, 56)
+	PowerScroll.ZIndex = 66
+	PowerScroll.Parent = PowerFrame
+	Instance_new("UIListLayout", PowerScroll).Padding = UDim_new(0, 8)
+	UI.PowerScroll = PowerScroll
+
+	local ImmortalToggle = Instance_new("TextButton")
+	ImmortalToggle.Name = "ImmortalToggle"
+	ImmortalToggle.Size = UDim2_new(1, -6, 0, 40)
+	ImmortalToggle.BackgroundColor3 = Color3_fromRGB(30, 38, 56)
+	ImmortalToggle.Text = "โหมดอมตะ: ปิด"
+	ImmortalToggle.TextColor3 = Color3_fromRGB(248, 113, 113)
+	ImmortalToggle.Font = Enum.Font.GothamBold
+	ImmortalToggle.TextSize = 13
+	ImmortalToggle.ZIndex = 67
+	ImmortalToggle.Parent = PowerScroll
+	Instance_new("UICorner", ImmortalToggle).CornerRadius = UDim_new(0, 8)
+	UI.ImmortalToggle = ImmortalToggle
+end
+
+local function RefreshImmortalToggle()
+	if not UI.ImmortalToggle then return end
+	if S.PowerImmortalEnabled then
+		UI.ImmortalToggle.Text = "โหมดอมตะ: เปิด"
+		UI.ImmortalToggle.TextColor3 = Color3_fromRGB(74, 222, 128)
+	else
+		UI.ImmortalToggle.Text = "โหมดอมตะ: ปิด"
+		UI.ImmortalToggle.TextColor3 = Color3_fromRGB(248, 113, 113)
+	end
+end
+
+local function IsValidPowerFloor(part, char)
+	if not part or not part:IsA("BasePart") then return false end
+	if not part.CanCollide or part.Transparency >= 0.95 then return false end
+	if char and part:IsDescendantOf(char) then return false end
+	return true
+end
+
+local function FindNearestPowerFloor(originPos, char)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = char and {char} or {}
+	local downResult = workspace:Raycast(originPos + Vector3_new(0, 80, 0), Vector3_new(0, -250, 0), params)
+	if downResult and IsValidPowerFloor(downResult.Instance, char) then
+		return CFrame_new(downResult.Position + Vector3_new(0, 3.5, 0))
+	end
+	local angles = {0, 45, 90, 135, 180, 225, 270, 315}
+	local distances = {20, 45, 80, 130}
+	for _, dist in ipairs(distances) do
+		for _, deg in ipairs(angles) do
+			local rad = math_rad(deg)
+			local checkPos = Vector3_new(originPos.X + math_cos(rad) * dist, originPos.Y + 90, originPos.Z + math_sin(rad) * dist)
+			local hit = workspace:Raycast(checkPos, Vector3_new(0, -260, 0), params)
+			if hit and IsValidPowerFloor(hit.Instance, char) then
+				return CFrame_new(hit.Position + Vector3_new(0, 3.5, 0))
+			end
+		end
+	end
+	return S.PowerLastGroundCFrame
+end
+
+local function BindPowerCharacter(char)
+	local hum = char:WaitForChild("Humanoid")
+	local hrp = char:WaitForChild("HumanoidRootPart")
+	if S.PowerImmortalEnabled then
+		if S.PowerVoidRespawn then
+			task_wait(0.15)
+			local targetCF = FindNearestPowerFloor(S.PowerNormalDeathCFrame and S.PowerNormalDeathCFrame.Position or hrp.Position, char)
+			if targetCF then
+				hrp.CFrame = targetCF
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+			end
+			S.PowerVoidRespawn = false
+		elseif S.PowerNormalDeathCFrame then
+			task_wait(0.15)
+			hrp.CFrame = S.PowerNormalDeathCFrame
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+			S.PowerNormalDeathCFrame = nil
+		end
+	end
+	hum.Died:Connect(function()
+		if not S.PowerImmortalEnabled or not hrp then return end
+		local diedInVoid = hrp.Position.Y <= workspace.FallenPartsDestroyHeight + 25
+		S.PowerNormalDeathCFrame = hrp.CFrame
+		S.PowerVoidRespawn = diedInVoid
+	end)
+end
+
+if LP.Character then BindPowerCharacter(LP.Character) end
+TrackConn(LP.CharacterAdded:Connect(BindPowerCharacter))
+
+UI.PowerBtn.MouseButton1Click:Connect(function()
+	if UI.PowerFrame then
+		UI.PowerFrame.Visible = not UI.PowerFrame.Visible
+		if UI.PowerFrame.Visible then
+			if UI.RiftFrame then UI.RiftFrame.Visible = false end
+			if UI.MapBackdrop then UI.MapBackdrop.Visible = false end
+			if UI.SettingsFrame then UI.SettingsFrame.Visible = false end
+			RefreshImmortalToggle()
+		end
+	end
+end)
+
+UI.PowerClose.MouseButton1Click:Connect(function()
+	if UI.PowerFrame then UI.PowerFrame.Visible = false end
+end)
+
+UI.ImmortalToggle.MouseButton1Click:Connect(function()
+	S.PowerImmortalEnabled = not S.PowerImmortalEnabled
+	if not S.PowerImmortalEnabled then
+		S.PowerNormalDeathCFrame = nil
+		S.PowerVoidRespawn = false
+		S.PowerLastGroundCFrame = nil
+	end
+	RefreshImmortalToggle()
+end)
+
+-- ===== 20. Character Lifecycle & Startup =====
+local function OnCharacterReady(_)
+	S.IsWarping = false
+	S.PortalCooldowns = {}
+	ClearRecoilTracking()
+	local bp = LP:WaitForChild("Backpack", 15)
+	if bp then
+		task_defer(function()
+			BuildGunTool(bp)
+			ApplyTheme()
+		end)
+	end
+end
+
+TrackConn(LP.CharacterAdded:Connect(OnCharacterReady))
+if LP.Character then
+	OnCharacterReady(LP.Character)
+else
+	BuildGunTool(Backpack)
+	ApplyTheme()
+end
+
+NotifyStatus("ติดตั้งปืนประตูมิติ Rick-Style แล้ว! กดเลือก PortalController ด้านล่าง", Color3_fromRGB(74, 222, 128))
