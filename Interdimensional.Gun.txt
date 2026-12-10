@@ -51,6 +51,8 @@ end
 for _, old in ipairs({
 	PGui:FindFirstChild("PortalControllerSystem"),
 	PGui:FindFirstChild("PortalGunSystem"),
+	PGui:FindFirstChild("E404WarpEntrySound"),
+	PGui:FindFirstChild("E404PortalCloseSound"),
 	workspace:FindFirstChild("PortalControllerFolder"),
 	workspace:FindFirstChild("PortalGunFolder"),
 }) do
@@ -70,44 +72,86 @@ local function TrackConn(conn)
 end
 
 local ShootSoundId = ""
+local WarpSoundId = ""
+local CloseSoundId = ""
 local SOUND_URL = "https://raw.githubusercontent.com/uhdidejjd-lang/Sound-effects/refs/heads/main/video_20261206_191203.mp3"
+local WARP_SOUND_URL = "https://github.com/uhdidejjd-lang/Sound-effects-2/raw/refs/heads/main/video_20261210_131849.mp3"
+local WARP_SOUND_FALLBACK_URL = "https://raw.githubusercontent.com/uhdidejjd-lang/Sound-effects-2/refs/heads/main/video_20261210_131849.mp3"
+local CLOSE_SOUND_URL = "https://github.com/uhdidejjd-lang/Sound-effects-3/raw/refs/heads/main/video_20261210_133427.mp3"
+local CLOSE_SOUND_FALLBACK_URL = "https://raw.githubusercontent.com/uhdidejjd-lang/Sound-effects-3/refs/heads/main/video_20261210_133427.mp3"
 
-local function LoadCustomShootSound()
-	local ok, data = pcall(function()
-		if game.HttpGet then
-			return game:HttpGet(SOUND_URL)
+local function FetchCustomAudioAsset(urls, filePath)
+	local downloaded = nil
+	for _, targetUrl in ipairs(urls) do
+		local ok, data = pcall(function()
+			if game.HttpGet then
+				return game:HttpGet(targetUrl)
+			end
+			local req = (http_request or request or (syn and syn.request))
+			if req then
+				local res = req({Url = targetUrl, Method = "GET"})
+				return res and (res.Body or res.body)
+			end
+			return nil
+		end)
+		if ok and data and #data >= 200 then
+			downloaded = data
+			break
 		end
-		local req = (http_request or request or (syn and syn.request))
-		if req then
-			local res = req({Url = SOUND_URL, Method = "GET"})
-			return res and (res.Body or res.body)
-		end
-		return nil
-	end)
-	if not ok or not data or #data < 200 then
-		warn("[E-404 Portal] Failed to download custom audio.")
-		return false
 	end
-	local path = "portal_shoot_sfx.mp3"
+	if not downloaded then
+		return nil
+	end
 	local wOk = pcall(function()
-		if writefile then writefile(path, data) end
+		if writefile then writefile(filePath, downloaded) end
 	end)
 	if not wOk then
 		warn("[E-404 Portal] writefile API unavailable.")
-		return false
+		return nil
 	end
 	if getcustomasset then
-		local aOk, asset = pcall(getcustomasset, path)
+		local aOk, asset = pcall(getcustomasset, filePath)
 		if aOk and asset and asset ~= "" then
-			ShootSoundId = asset
-			return true
+			return asset
 		end
 	end
 	warn("[E-404 Portal] getcustomasset unavailable.")
+	return nil
+end
+
+local function LoadCustomShootSound()
+	local asset = FetchCustomAudioAsset({SOUND_URL}, "portal_shoot_sfx.mp3")
+	if asset then
+		ShootSoundId = asset
+		return true
+	end
+	warn("[E-404 Portal] Failed to load shoot audio asset.")
+	return false
+end
+
+local function LoadCustomWarpSound()
+	local asset = FetchCustomAudioAsset({WARP_SOUND_URL, WARP_SOUND_FALLBACK_URL}, "portal_warp_sfx.mp3")
+	if asset then
+		WarpSoundId = asset
+		return true
+	end
+	warn("[E-404 Portal] Failed to load portal entry audio asset.")
+	return false
+end
+
+local function LoadCustomCloseSound()
+	local asset = FetchCustomAudioAsset({CLOSE_SOUND_URL, CLOSE_SOUND_FALLBACK_URL}, "portal_close_sfx.mp3")
+	if asset then
+		CloseSoundId = asset
+		return true
+	end
+	warn("[E-404 Portal] Failed to load portal close audio asset.")
 	return false
 end
 
 task_spawn(LoadCustomShootSound)
+task_spawn(LoadCustomWarpSound)
+task_spawn(LoadCustomCloseSound)
 
 local function SyncState(eventName, payload)
 	Folder:SetAttribute("LastEvent", eventName)
@@ -250,7 +294,199 @@ local function CountActivePortals()
 	return cnt
 end
 
+local RAPID_WARP_SOUND_WINDOW = 5.0
+local ActiveWarpSound = nil
+local ActiveWarpFadeTween = nil
+local LastWarpSoundClock = 0
+local WarpRapidStreak = 0
+local WarpAudioToken = 0
+
+local function PlayWarpSoundCue(parentObj)
+	WarpAudioToken += 1
+	local myToken = WarpAudioToken
+
+	if ActiveWarpFadeTween then
+		pcall(function() ActiveWarpFadeTween:Cancel() end)
+		ActiveWarpFadeTween = nil
+	end
+
+	local prevWasPlaying = false
+	if ActiveWarpSound then
+		pcall(function()
+			prevWasPlaying = ActiveWarpSound.IsPlaying == true
+			ActiveWarpSound:Stop()
+			ActiveWarpSound:Destroy()
+		end)
+		ActiveWarpSound = nil
+	end
+
+	local now = os_clock()
+	local elapsed = LastWarpSoundClock > 0 and (now - LastWarpSoundClock) or 999
+	if prevWasPlaying or elapsed <= RAPID_WARP_SOUND_WINDOW then
+		WarpRapidStreak += 1
+	else
+		WarpRapidStreak = 0
+	end
+	LastWarpSoundClock = now
+
+	local assetId = (WarpSoundId and WarpSoundId ~= "" and WarpSoundId) or ShootSoundId
+	if not assetId or assetId == "" then
+		return
+	end
+
+	local maxDuration = nil
+	local playbackSpeed = 1.0
+	local targetVolume = 1.0
+
+	if WarpRapidStreak == 1 then
+		maxDuration = 1.35
+		playbackSpeed = 1.08
+		targetVolume = 0.95
+	elseif WarpRapidStreak == 2 then
+		maxDuration = 0.95
+		playbackSpeed = 1.16
+		targetVolume = 0.92
+	elseif WarpRapidStreak == 3 then
+		maxDuration = 0.68
+		playbackSpeed = 1.24
+		targetVolume = 0.90
+	elseif WarpRapidStreak >= 4 then
+		maxDuration = math_max(0.42, 0.56 - (WarpRapidStreak - 4) * 0.04)
+		playbackSpeed = math_min(1.36, 1.24 + (WarpRapidStreak - 3) * 0.04)
+		targetVolume = 0.88
+	end
+
+	SyncState("WarpAudio", {
+		Mode = maxDuration and "Shortened" or "Full",
+		Streak = WarpRapidStreak,
+		DurationCap = maxDuration or 0,
+	})
+
+	local snd = Instance_new("Sound")
+	snd.Name = "E404WarpEntrySound"
+	snd.RollOffMode = Enum.RollOffMode.Linear
+	snd.RollOffMaxDistance = 95
+	snd.SoundId = assetId
+	snd.PlaybackSpeed = playbackSpeed
+	snd.Volume = targetVolume
+	snd.Parent = PGui or parentObj or Folder
+
+	ActiveWarpSound = snd
+	snd:Play()
+
+	task_spawn(function()
+		if maxDuration then
+			local fadeStart = math_max(0.18, maxDuration - 0.12)
+			local waited = 0
+			while waited < fadeStart do
+				if WarpAudioToken ~= myToken or not snd or not snd.Parent then return end
+				if waited > 0.08 and not snd.IsPlaying then break end
+				task_wait(0.03)
+				waited += 0.03
+			end
+			if WarpAudioToken ~= myToken or not snd or not snd.Parent then return end
+			local fadeTween = TweenService:Create(
+				snd,
+				TweenInfo.new(0.10, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+				{Volume = 0}
+			)
+			ActiveWarpFadeTween = fadeTween
+			fadeTween:Play()
+			task_wait(0.11)
+			if WarpAudioToken ~= myToken then return end
+			ActiveWarpFadeTween = nil
+			pcall(function() snd:Stop() end)
+			pcall(function() snd:Destroy() end)
+			if ActiveWarpSound == snd then ActiveWarpSound = nil end
+		else
+			local waited = 0
+			while snd and snd.Parent and waited < 18 do
+				if WarpAudioToken ~= myToken then return end
+				if snd.TimeLength and snd.TimeLength > 0 and snd.TimePosition >= snd.TimeLength - 0.05 then
+					break
+				end
+				if waited > 0.25 and not snd.IsPlaying then
+					break
+				end
+				task_wait(0.1)
+				waited += 0.1
+			end
+			if WarpAudioToken ~= myToken then return end
+			task_wait(0.1)
+			if WarpAudioToken ~= myToken then return end
+			pcall(function() snd:Stop() end)
+			pcall(function() snd:Destroy() end)
+			if ActiveWarpSound == snd then ActiveWarpSound = nil end
+		end
+	end)
+end
+
+local ActiveCloseSound = nil
+local LastCloseSoundClock = 0
+local CloseAudioToken = 0
+
+local function PlayCloseSoundCue(parentObj)
+	local now = os_clock()
+	if LastCloseSoundClock > 0 and (now - LastCloseSoundClock) < 0.08 then
+		return
+	end
+	LastCloseSoundClock = now
+	CloseAudioToken += 1
+	local myToken = CloseAudioToken
+
+	if ActiveCloseSound then
+		pcall(function()
+			ActiveCloseSound:Stop()
+			ActiveCloseSound:Destroy()
+		end)
+		ActiveCloseSound = nil
+	end
+
+	local assetId = (CloseSoundId and CloseSoundId ~= "" and CloseSoundId) or ShootSoundId
+	if not assetId or assetId == "" then
+		return
+	end
+
+	local snd = Instance_new("Sound")
+	snd.Name = "E404PortalCloseSound"
+	snd.RollOffMode = Enum.RollOffMode.Linear
+	snd.RollOffMaxDistance = 95
+	snd.SoundId = assetId
+	snd.PlaybackSpeed = 1.0
+	snd.Volume = 0.9
+	snd.Parent = PGui or Folder or parentObj
+
+	ActiveCloseSound = snd
+	snd:Play()
+
+	task_spawn(function()
+		local waited = 0
+		while snd and snd.Parent and waited < 12 do
+			if CloseAudioToken ~= myToken then return end
+			if snd.TimeLength and snd.TimeLength > 0 and snd.TimePosition >= snd.TimeLength - 0.05 then
+				break
+			end
+			if waited > 0.25 and not snd.IsPlaying then
+				break
+			end
+			task_wait(0.1)
+			waited += 0.1
+		end
+		if CloseAudioToken ~= myToken then return end
+		task_wait(0.1)
+		if CloseAudioToken ~= myToken then return end
+		pcall(function() snd:Stop() end)
+		pcall(function() snd:Destroy() end)
+		if ActiveCloseSound == snd then ActiveCloseSound = nil end
+	end)
+end
+
 local function PlaySoundCue(kind, parentObj)
+	if kind == "warp" then
+		return PlayWarpSoundCue(parentObj)
+	elseif kind == "close" then
+		return PlayCloseSoundCue(parentObj)
+	end
 	if not ShootSoundId or ShootSoundId == "" then return end
 	local targetParent = parentObj or Folder
 	local snd = Instance_new("Sound")
@@ -263,12 +499,6 @@ local function PlaySoundCue(kind, parentObj)
 	elseif kind == "open" then
 		snd.PlaybackSpeed = 1.0
 		snd.Volume = 0.9
-	elseif kind == "close" then
-		snd.PlaybackSpeed = 0.85
-		snd.Volume = 0.85
-	elseif kind == "warp" then
-		snd.PlaybackSpeed = 1.15
-		snd.Volume = 0.95
 	else
 		snd.PlaybackSpeed = 1.0
 		snd.Volume = 0.8
