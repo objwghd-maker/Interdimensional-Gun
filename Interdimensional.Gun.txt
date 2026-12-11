@@ -244,6 +244,19 @@ local S = {
 	RecoilDuration = 0.24,
 	LastMotorOffset = {},
 	LastMotorWritten = {},
+	ProceduralMotorsUsed = {},
+	BaseToolGrip = CFrame_new(0, -0.14, 0.22),
+	SprintToolGrip = CFrame_new(0.06, -0.18, 0.16) * CFrame_Angles(math_rad(-16), math_rad(12), math_rad(22)),
+	Equipped = false,
+	SprintAutoToggled = false,
+	SprintHeld = false,
+	SprintWalkSpeed = 35,
+	SavedWalkSpeed = nil,
+	SavedAnimateScript = nil,
+	SavedAnimateEnabled = nil,
+	WalkAnimPhase = 0,
+	LastAnimTick = os_clock(),
+	SprintTiltBlend = 0,
 	ActiveTouches = {},
 	IsPanning = false,
 	PanStartPt = Vector2_new(0, 0),
@@ -538,6 +551,122 @@ local function ClearRecoilTracking()
 	S.LastMotorWritten = {}
 end
 
+local function SetProceduralTransform(motor, cf)
+	if motor and motor:IsA("Motor6D") and motor.Parent then
+		motor.Transform = cf
+		S.ProceduralMotorsUsed[motor] = true
+	end
+end
+
+local function ResetProceduralMotors(char)
+	for motor, _ in pairs(S.ProceduralMotorsUsed) do
+		if motor and motor.Parent then
+			motor.Transform = CFrame_new()
+		end
+	end
+	S.ProceduralMotorsUsed = {}
+	if char then
+		for _, desc in ipairs(char:GetDescendants()) do
+			if desc:IsA("Motor6D") then
+				desc.Transform = CFrame_new()
+			end
+		end
+	end
+end
+
+local function IsSprintingActive()
+	return S.Equipped and (S.SprintAutoToggled or S.SprintHeld)
+end
+
+local function UpdateSprintButtonVisual()
+	local btn = UI.SprintBtn
+	if not btn then return end
+	local active = IsSprintingActive()
+	local c = ColorList[S.ColorIdx]
+	if active then
+		btn.BackgroundColor3 = c.Btn
+		btn.Text = S.SprintAutoToggled and "SPRINT ON" or "SPRINT"
+		btn.TextColor3 = Color3_fromRGB(255, 255, 255)
+		if UI.SprintBtnStroke then
+			UI.SprintBtnStroke.Color = c.Glow
+			UI.SprintBtnStroke.Thickness = 2
+		end
+	else
+		btn.BackgroundColor3 = Color3_fromRGB(24, 32, 48)
+		btn.Text = "SPRINT"
+		btn.TextColor3 = Color3_fromRGB(226, 232, 240)
+		if UI.SprintBtnStroke then
+			UI.SprintBtnStroke.Color = Color3_fromRGB(71, 85, 105)
+			UI.SprintBtnStroke.Thickness = 1.5
+		end
+	end
+end
+
+local function ApplySprintWalkSpeed(char)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return end
+	if IsSprintingActive() then
+		if S.SavedWalkSpeed == nil and hum.WalkSpeed ~= S.SprintWalkSpeed then
+			S.SavedWalkSpeed = hum.WalkSpeed
+		end
+		if hum.WalkSpeed ~= S.SprintWalkSpeed then
+			hum.WalkSpeed = S.SprintWalkSpeed
+		end
+	else
+		if S.SavedWalkSpeed ~= nil then
+			hum.WalkSpeed = S.SavedWalkSpeed
+			S.SavedWalkSpeed = nil
+		end
+	end
+end
+
+local function StopPlayingCharacterTracks(char)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if animator then
+		local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+		if ok and tracks then
+			for _, tr in ipairs(tracks) do
+				pcall(function() tr:Stop(0) end)
+			end
+		end
+	end
+	local okH, hTracks = pcall(function() return hum:GetPlayingAnimationTracks() end)
+	if okH and hTracks then
+		for _, tr in ipairs(hTracks) do
+			pcall(function() tr:Stop(0) end)
+		end
+	end
+end
+
+local function LockCharacterMapAnimations(char)
+	if not char then return end
+	local animate = char:FindFirstChild("Animate")
+	if animate and animate:IsA("LocalScript") then
+		if S.SavedAnimateScript ~= animate then
+			S.SavedAnimateScript = animate
+			S.SavedAnimateEnabled = animate.Enabled
+		end
+		if animate.Enabled then
+			animate.Enabled = false
+		end
+	end
+	StopPlayingCharacterTracks(char)
+end
+
+local function RestoreCharacterMapAnimations(char)
+	if S.SavedAnimateScript and S.SavedAnimateScript.Parent then
+		S.SavedAnimateScript.Enabled = (S.SavedAnimateEnabled ~= false)
+	end
+	S.SavedAnimateScript = nil
+	S.SavedAnimateEnabled = nil
+	ResetProceduralMotors(char)
+	if ActiveTool and ActiveTool.Parent then
+		ActiveTool.Grip = S.BaseToolGrip
+	end
+end
+
 local function NotifyStatus(msg, col)
 	if not UI.StatusBanner then return end
 	UI.StatusBanner.Text = msg
@@ -613,7 +742,7 @@ local function BuildGunTool(targetBackpack)
 	tool.Name = "PortalController"
 	tool.ToolTip = "Interdimensional Portal Gun — Developed by E-404"
 	tool.RequiresHandle = true
-	tool.Grip = CFrame_new(0, -0.14, 0.22)
+	tool.Grip = S.BaseToolGrip
 
 	local handle = Instance_new("Part")
 	handle.Name = "Handle"
@@ -766,14 +895,27 @@ local function BuildGunTool(targetBackpack)
 	end
 
 	tool.Equipped:Connect(function()
+		S.Equipped = true
+		S.WalkAnimPhase = 0
+		S.LastAnimTick = os_clock()
+		S.SprintTiltBlend = 0
 		if UI.HUD then UI.HUD.Visible = true end
+		LockCharacterMapAnimations(LP.Character)
+		ApplySprintWalkSpeed(LP.Character)
+		UpdateSprintButtonVisual()
 		Folder:SetAttribute("ControllerEquipped", true)
 		SyncState("ControllerEquipped", {Equipped = true})
 		UpdateGunDisplayReadout()
 	end)
 
 	tool.Unequipped:Connect(function()
+		S.Equipped = false
+		S.SprintHeld = false
+		S.SprintTiltBlend = 0
 		ClearRecoilTracking()
+		RestoreCharacterMapAnimations(LP.Character)
+		ApplySprintWalkSpeed(LP.Character)
+		UpdateSprintButtonVisual()
 		if UI.HUD then UI.HUD.Visible = false end
 		if UI.MapBackdrop then UI.MapBackdrop.Visible = false end
 		if UI.RiftFrame then UI.RiftFrame.Visible = false end
@@ -992,6 +1134,34 @@ do
 	S1.Parent = PortalActionBtn
 	UI.PortalActionBtn = PortalActionBtn
 	UI.ShootBtnStroke = S1
+
+	local SprintBtn = Instance_new("TextButton")
+	SprintBtn.Name = "SprintToggleBtn"
+	SprintBtn.AnchorPoint = Vector2_new(1, 0.5)
+	SprintBtn.Size = UDim2_new(0, 66, 0, 34)
+	SprintBtn.Position = UDim2_new(1, -96, 0.56, 0)
+	SprintBtn.BackgroundColor3 = Color3_fromRGB(24, 32, 48)
+	SprintBtn.BackgroundTransparency = 0.08
+	SprintBtn.Text = "SPRINT"
+	SprintBtn.TextColor3 = Color3_fromRGB(226, 232, 240)
+	SprintBtn.Font = Enum.Font.GothamBlack
+	SprintBtn.TextSize = 11
+	SprintBtn.Parent = HUD
+	Instance_new("UICorner", SprintBtn).CornerRadius = UDim_new(0, 8)
+	local SprintStroke = Instance_new("UIStroke")
+	SprintStroke.Color = Color3_fromRGB(71, 85, 105)
+	SprintStroke.Thickness = 1.5
+	SprintStroke.Parent = SprintBtn
+	UI.SprintBtn = SprintBtn
+	UI.SprintBtnStroke = SprintStroke
+
+	SprintBtn.MouseButton1Click:Connect(function()
+		if not S.Equipped then return end
+		S.SprintAutoToggled = not S.SprintAutoToggled
+		ApplySprintWalkSpeed(LP.Character)
+		UpdateSprintButtonVisual()
+		SyncState("SprintToggled", {Enabled = S.SprintAutoToggled})
+	end)
 
 	local EnterPortalBtn = Instance_new("TextButton")
 	EnterPortalBtn.Name = "EnterPortalBtn"
@@ -1754,6 +1924,7 @@ local function ApplyTheme()
 	if UI.PortalActionBtn then UI.PortalActionBtn.BackgroundColor3 = c.Btn end
 	if UI.ShootBtnStroke then UI.ShootBtnStroke.Color = c.Main end
 	if UI.ColorBtn then UI.ColorBtn.Text = "Color: " .. c.Name end
+	UpdateSprintButtonVisual()
 	for i = 1, MAX_PORTALS do
 		RecolorPortalEntry(S.Portals[i], c)
 	end
@@ -3147,41 +3318,166 @@ if not okSim or not simSignal then
 	simSignal = RunService.Stepped
 end
 
+TrackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.LeftShift then
+		S.SprintHeld = true
+		if S.Equipped then
+			ApplySprintWalkSpeed(LP.Character)
+			UpdateSprintButtonVisual()
+		end
+	end
+end))
+
+TrackConn(UserInputService.InputEnded:Connect(function(input)
+	if input.KeyCode == Enum.KeyCode.LeftShift then
+		S.SprintHeld = false
+		ApplySprintWalkSpeed(LP.Character)
+		UpdateSprintButtonVisual()
+	end
+end))
+
 TrackConn(simSignal:Connect(function()
 	local char = LP.Character
 	if not char or not ActiveTool or ActiveTool.Parent ~= char then
-		if next(S.LastMotorOffset) then ClearRecoilTracking() end
-		return
-	end
-	local elapsed = os_clock() - S.RecoilStartTime
-	if elapsed < 0 or elapsed >= S.RecoilDuration then
-		if next(S.LastMotorOffset) then ClearRecoilTracking() end
-		return
-	end
-
-	local t = elapsed / S.RecoilDuration
-	local alpha = (t <= 0.20) and math_sin((t / 0.20) * (math.pi * 0.5)) or math_pow(1 - ((t - 0.20) / 0.80), 2)
-
-	local rUpper = char:FindFirstChild("RightUpperArm")
-	local rLower = char:FindFirstChild("RightLowerArm")
-	local rHand = char:FindFirstChild("RightHand")
-	local rShoulder15 = rUpper and rUpper:FindFirstChild("RightShoulder")
-	local rElbow15 = rLower and rLower:FindFirstChild("RightElbow")
-	local rWrist15 = rHand and rHand:FindFirstChild("RightWrist")
-
-	if rShoulder15 and rShoulder15:IsA("Motor6D") then
-		ApplyIllusionTransform(rShoulder15, CFrame_Angles(math_rad(20 * alpha), math_rad(-3 * alpha), math_rad(2 * alpha)))
-		if rElbow15 and rElbow15:IsA("Motor6D") then
-			ApplyIllusionTransform(rElbow15, CFrame_Angles(math_rad(16 * alpha), 0, 0))
+		if S.Equipped or next(S.ProceduralMotorsUsed) or next(S.LastMotorOffset) then
+			S.Equipped = false
+			S.SprintHeld = false
+			S.SprintTiltBlend = 0
+			ClearRecoilTracking()
+			RestoreCharacterMapAnimations(char)
+			ApplySprintWalkSpeed(char)
+			UpdateSprintButtonVisual()
 		end
-		if rWrist15 and rWrist15:IsA("Motor6D") then
-			ApplyIllusionTransform(rWrist15, CFrame_Angles(math_rad(9 * alpha), 0, 0))
+		return
+	end
+
+	S.Equipped = true
+	LockCharacterMapAnimations(char)
+	ApplySprintWalkSpeed(char)
+
+	local now = os_clock()
+	local dtAnim = math_clamp(now - S.LastAnimTick, 0.001, 0.08)
+	S.LastAnimTick = now
+
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local horizVel = 0
+	if hrp then
+		local v = hrp.AssemblyLinearVelocity
+		horizVel = Vector3_new(v.X, 0, v.Z).Magnitude
+	end
+	local isMoving = horizVel > 1.2 and hum and hum.Health > 0
+	local sprintingNow = IsSprintingActive() and isMoving
+	local targetSprintBlend = sprintingNow and 1 or 0
+	S.SprintTiltBlend = S.SprintTiltBlend + (targetSprintBlend - S.SprintTiltBlend) * math_min(1, dtAnim * 10)
+
+	if isMoving then
+		local speedFactor = math_clamp(horizVel / 16, 0.7, 2.5)
+		S.WalkAnimPhase += dtAnim * (7.4 * speedFactor)
+	else
+		S.WalkAnimPhase += dtAnim * 2.1
+	end
+
+	ActiveTool.Grip = S.BaseToolGrip:Lerp(S.SprintToolGrip, S.SprintTiltBlend)
+
+	local recoilAlpha = 0
+	local elapsedRecoil = now - S.RecoilStartTime
+	if elapsedRecoil >= 0 and elapsedRecoil < S.RecoilDuration then
+		local t = elapsedRecoil / S.RecoilDuration
+		recoilAlpha = (t <= 0.20) and math_sin((t / 0.20) * (math.pi * 0.5)) or math_pow(1 - ((t - 0.20) / 0.80), 2)
+	end
+
+	local sinP = math_sin(S.WalkAnimPhase)
+	local cosP = math_cos(S.WalkAnimPhase)
+	local moveAmp = isMoving and math_clamp(horizVel / 16, 0.35, 1.35) or 0
+	local sprintMix = S.SprintTiltBlend
+
+	local torsoLeanDeg = 6 + (isMoving and 3 or 0) + (14 * sprintMix)
+	local torsoTwistDeg = isMoving and (sinP * (4.5 + 4.5 * sprintMix)) or 0
+	local bobY = isMoving and (math_abs(cosP) * (0.11 + 0.14 * sprintMix)) or (sinP * 0.03)
+	local legSwingDeg = isMoving and (sinP * (34 * math_min(1.45, moveAmp) + 14 * sprintMix)) or 0
+	local leftArmSwingDeg = isMoving and (-sinP * (32 * math_min(1.4, moveAmp) + 18 * sprintMix)) or (sinP * 3)
+	local rightArmPitchDeg = 66 + (isMoving and (cosP * (5 + 3 * sprintMix)) or (sinP * 2)) + (10 * sprintMix) + (20 * recoilAlpha)
+
+	local upperTorso = char:FindFirstChild("UpperTorso")
+	local lowerTorso = char:FindFirstChild("LowerTorso")
+	local rUpperArm = char:FindFirstChild("RightUpperArm")
+
+	if upperTorso and lowerTorso and rUpperArm then
+		local rootM = lowerTorso:FindFirstChild("Root")
+		local waistM = upperTorso:FindFirstChild("Waist")
+		local head = char:FindFirstChild("Head")
+		local neckM = head and head:FindFirstChild("Neck")
+
+		local rLowerArm = char:FindFirstChild("RightLowerArm")
+		local rHand = char:FindFirstChild("RightHand")
+		local lUpperArm = char:FindFirstChild("LeftUpperArm")
+		local lLowerArm = char:FindFirstChild("LeftLowerArm")
+		local rUpperLeg = char:FindFirstChild("RightUpperLeg")
+		local rLowerLeg = char:FindFirstChild("RightLowerLeg")
+		local lUpperLeg = char:FindFirstChild("LeftUpperLeg")
+		local lLowerLeg = char:FindFirstChild("LeftLowerLeg")
+
+		SetProceduralTransform(rootM, CFrame_new(0, bobY, 0) * CFrame_Angles(math_rad(-torsoLeanDeg * 0.55), math_rad(torsoTwistDeg * 0.5), 0))
+		SetProceduralTransform(waistM, CFrame_Angles(math_rad(-torsoLeanDeg * 0.45), math_rad(torsoTwistDeg * 0.5), math_rad(-4 * sprintMix)))
+		SetProceduralTransform(neckM, CFrame_Angles(math_rad(torsoLeanDeg * 0.65), math_rad(-torsoTwistDeg * 0.35), 0))
+
+		SetProceduralTransform(
+			rUpperArm:FindFirstChild("RightShoulder"),
+			CFrame_Angles(math_rad(rightArmPitchDeg), math_rad(-8 - 14 * sprintMix), math_rad(4 + 16 * sprintMix))
+		)
+		if rLowerArm then
+			SetProceduralTransform(
+				rLowerArm:FindFirstChild("RightElbow"),
+				CFrame_Angles(math_rad(18 + 14 * sprintMix + 16 * recoilAlpha), 0, 0)
+			)
+		end
+		if rHand then
+			SetProceduralTransform(
+				rHand:FindFirstChild("RightWrist"),
+				CFrame_Angles(math_rad(5 + 9 * recoilAlpha), 0, math_rad(-12 * sprintMix))
+			)
+		end
+
+		if lUpperArm then
+			SetProceduralTransform(
+				lUpperArm:FindFirstChild("LeftShoulder"),
+				CFrame_Angles(math_rad(leftArmSwingDeg - 6 * sprintMix), 0, math_rad(-5 - 7 * sprintMix))
+			)
+		end
+		if lLowerArm then
+			local lElbowDeg = isMoving and (22 + 24 * sprintMix + math_max(0, -sinP) * 14) or 12
+			SetProceduralTransform(lLowerArm:FindFirstChild("LeftElbow"), CFrame_Angles(math_rad(lElbowDeg), 0, 0))
+		end
+
+		if rUpperLeg then
+			SetProceduralTransform(rUpperLeg:FindFirstChild("RightHip"), CFrame_Angles(math_rad(-legSwingDeg), 0, math_rad(1.5)))
+		end
+		if rLowerLeg then
+			local rKneeDeg = isMoving and -math_max(4, cosP * (30 + 20 * sprintMix) + 18) or 0
+			SetProceduralTransform(rLowerLeg:FindFirstChild("RightKnee"), CFrame_Angles(math_rad(rKneeDeg), 0, 0))
+		end
+		if lUpperLeg then
+			SetProceduralTransform(lUpperLeg:FindFirstChild("LeftHip"), CFrame_Angles(math_rad(legSwingDeg), 0, math_rad(-1.5)))
+		end
+		if lLowerLeg then
+			local lKneeDeg = isMoving and -math_max(4, -cosP * (30 + 20 * sprintMix) + 18) or 0
+			SetProceduralTransform(lLowerLeg:FindFirstChild("LeftKnee"), CFrame_Angles(math_rad(lKneeDeg), 0, 0))
 		end
 	else
 		local torso = char:FindFirstChild("Torso")
-		local rShoulder6 = torso and torso:FindFirstChild("Right Shoulder")
-		if rShoulder6 and rShoulder6:IsA("Motor6D") then
-			ApplyIllusionTransform(rShoulder6, CFrame_Angles(0, 0, math_rad(22 * alpha)) * CFrame_Angles(math_rad(-4 * alpha), 0, 0))
+		local rootJoint = hrp and hrp:FindFirstChild("RootJoint")
+		if torso then
+			SetProceduralTransform(rootJoint, CFrame_new(0, 0, bobY) * CFrame_Angles(math_rad(torsoLeanDeg), 0, math_rad(torsoTwistDeg)))
+			SetProceduralTransform(torso:FindFirstChild("Neck"), CFrame_Angles(math_rad(-torsoLeanDeg * 0.65), 0, math_rad(-torsoTwistDeg * 0.4)))
+			SetProceduralTransform(
+				torso:FindFirstChild("Right Shoulder"),
+				CFrame_Angles(math_rad(-10 * sprintMix), math_rad(8 + 12 * sprintMix), math_rad(rightArmPitchDeg))
+			)
+			SetProceduralTransform(torso:FindFirstChild("Left Shoulder"), CFrame_Angles(0, 0, math_rad(-leftArmSwingDeg)))
+			SetProceduralTransform(torso:FindFirstChild("Right Hip"), CFrame_Angles(0, 0, math_rad(-legSwingDeg)))
+			SetProceduralTransform(torso:FindFirstChild("Left Hip"), CFrame_Angles(0, 0, math_rad(-legSwingDeg)))
 		end
 	end
 end))
@@ -3664,8 +3960,16 @@ end)
 
 local function OnCharacterReady(_)
 	S.IsWarping = false
+	S.Equipped = false
+	S.SprintHeld = false
+	S.SprintTiltBlend = 0
+	S.SavedAnimateScript = nil
+	S.SavedAnimateEnabled = nil
+	S.SavedWalkSpeed = nil
+	S.ProceduralMotorsUsed = {}
 	S.PortalCooldowns = {}
 	ClearRecoilTracking()
+	UpdateSprintButtonVisual()
 	local bp = LP:WaitForChild("Backpack", 15)
 	if bp then
 		task_defer(function()
